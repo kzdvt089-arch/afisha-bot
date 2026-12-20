@@ -959,6 +959,24 @@ def push(events, failed_sources):
     )
     print('push', r.status_code, 'total=', len(final_events), 'kept_failed=', len(failed_sources), r.text[:250])
 
+    # Записываем метаданные прогона, чтобы бот показывал предупреждение о частичном сбое источников
+    meta_url = f'https://api.cloudflare.com/client/v4/accounts/{acc}/storage/kv/namespaces/{ns}/values/collector_meta'
+    meta_payload = {
+        'failed_count': len(failed_sources),
+        'total_events': len(final_events),
+        'updated_at': datetime.now(timezone.utc).isoformat(),
+    }
+    try:
+        rm = SESSION.put(
+            meta_url,
+            headers={'Authorization': f'Bearer {tok}', 'Content-Type': 'application/json'},
+            data=json.dumps(meta_payload, ensure_ascii=False).encode('utf-8'),
+            timeout=15,
+        )
+        print('push collector_meta', rm.status_code)
+    except Exception as e:
+        print('push collector_meta error:', str(e)[:120])
+
 
 if __name__ == '__main__':
     ev, ok_src, fail_src = collect()
