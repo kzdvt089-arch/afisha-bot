@@ -12,11 +12,19 @@ TG_CHANNELS = [
     # ('kuda_poyti_spb', 'spb'),
     # ('afisha_samara', 'sam'),
 ]
+TG_PAGES = 6   # сколько страниц выдачи тянуть (1 страница ~20 постов)
 # ===================================================================
 
 NEWS_STOP = ['по итогам', 'определил', 'сообщает', 'стало известно', 'рейтинг',
              'итоги', 'подвели', 'назвали', 'выбрал', 'выбрала', 'выбрали',
-             'открыл', 'открыла', 'запустил', 'запустила', 'завершил', 'завершила']
+             'затронет', 'запланированы рейсы', 'по вторникам']
+
+EVENT_WORDS = ['приглашаем','фестиваль','концерт','выставка','спектакль','мастер-класс',
+               'премьера','диджей','dj','квиз','стендап','шоу','гастроли','open air',
+               'ярмарка','праздник','дискотека','вечеринка','программа','живой звук',
+               'показ','музыкальн','концертн','спектакл','вечер','ужин','квартирник',
+               'хор','оркестр','балет','опера','стендап','комедия','тренаж','мастер класс']
+EVENT_EMOJI = ['🎄','🎉','🎶','🎵','🎤','🎭','🎬','🎨','🍷','🎁','🎊','🥳','🎈','🎆','🎇','🎻','🎸','🥂']
 
 def get(url):
     try:
@@ -55,7 +63,6 @@ def _mk(mn, d):
 
 def collect_dates(text):
     out = set()
-    # месяц словами: числа/диапазоны стоят ПЕРЕД словом месяца
     for mm in re.finditer(r'(январ\w*|феврал\w*|март\w*|апрел\w*|ма[йя]\w*|июн\w*|июл\w*|август\w*|сентябр\w*|октябр\w*|ноябр\w*|декабр\w*)', text, re.I):
         mn = _mon(mm.group(1))
         if not mn: continue
@@ -75,7 +82,6 @@ def collect_dates(text):
             else:
                 dt = _mk(mn, a)
                 if dt: out.add(dt)
-    # числовые дд.мм(.гггг)
     for dm in re.finditer(r'(\d{1,2})\s*[.–\-]\s*(\d{1,2})(?:\s*[.–\-]\s*(\d{2,4}))?', text):
         d = int(dm.group(1)); mn = int(dm.group(2))
         if not (1 <= d <= 31 and 1 <= mn <= 12): continue
@@ -159,33 +165,50 @@ def src_allevents(city, slug):
     return ev
 
 def _post_text(b):
-    """Весь текст поста: от блока text до footer (или до конца блока)."""
     m = re.search(r'(?is)class="tgme_widget_message_text[^"]*"[^>]*>([\s\S]*?)<div class="tgme_widget_message_footer', b)
     if m: return m.group(1)
     m = re.search(r'(?is)class="tgme_widget_message_text[^"]*"[^>]*>([\s\S]*?)</div>', b)
     return m.group(1) if m else ''
 
+def _pid(b):
+    m = re.search(r'(?is)class="tgme_widget_message_date"[^>]*href="[^"]*/(\d+)"', b)
+    return int(m.group(1)) if m else 0
+
+def _has_event_marker(low, text):
+    if any(w in low for w in EVENT_WORDS): return True
+    if any(e in text for e in EVENT_EMOJI): return True
+    return False
+
 def src_tg_channel(username, city):
-    raw = get('https://t.me/s/' + username)
-    if not raw or 'tgme_widget_message' not in raw:
-        print('TG', username, 'EMPTY html')
-        return []
-    blocks = re.split(r'(?i)<div class="tgme_widget_message_wrap', raw)[1:]
-    print('TG', username, 'posts_in_feed=', len(blocks))
+    all_blocks = []
+    seen = set()
+    url = 'https://t.me/s/' + username
+    for _ in range(TG_PAGES):
+        raw = get(url)
+        if not raw or 'tgme_widget_message' not in raw: break
+        blocks = re.split(r'(?i)<div class="tgme_widget_message_wrap', raw)[1:]
+        if not blocks: break
+        ids = []
+        for b in blocks:
+            pid = _pid(b)
+            if pid and pid not in seen:
+                seen.add(pid); all_blocks.append(b); ids.append(pid)
+        if not ids: break
+        url = 'https://t.me/s/' + username + '?before=' + str(min(ids))
+    print('TG', username, 'posts_in_feed=', len(all_blocks))
     ev = []
-    for b in blocks:
+    for b in all_blocks:
         text = _post_text(b)
         if not text: continue
-        dts = collect_dates(text)
-        if not dts or len(dts) > 40: continue
         low = text.lower()
-        if any(s in low for s in NEWS_STOP):
-            continue
+        if any(s in low for s in NEWS_STOP): continue
+        if not _has_event_marker(low, text): continue
+        dts = collect_dates(text)
+        if not dts or len(dts) > 20: continue
         L = lines(text)
         title = ''
         for w in L:
-            if not _bad_title(w) and not collect_dates(w):
-                title = w[:140]; break
+            if not _bad_title(w) and not collect_dates(w): title = w[:140]; break
         if _bad_title(title): continue
         ml = re.search(r'(?is)class="tgme_widget_message_date"[^>]*href="([^"]+)"', b)
         post = html.unescape(ml.group(1)) if ml else 'https://t.me/' + username
