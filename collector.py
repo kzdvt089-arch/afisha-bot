@@ -1,117 +1,172 @@
-import requests, json, os, re, html
-from datetime import datetime, date, timedelta
+import html
+import json
+import os
+import re
+from datetime import date, timedelta
 from urllib.parse import urljoin
+
+import requests
 
 UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36'
 HEADERS = {'User-Agent': UA, 'Accept-Language': 'ru-RU,ru;q=0.9'}
 
-# === СЮДА ВПИШИ СВОИ КАНАЛЫ-АФИШИ: (юзернейм_без_собаки, город) ===
-# город: msk / spb / sam / ore / online
+# === ОТКРЫТЫЕ КАНАЛЫ БЕЗ АВТОРИЗАЦИИ ===
 TG_CHANNELS = [
     ('go_orenburg', 'ore'),
     # ('kuda_poyti_spb', 'spb'),
     # ('afisha_samara', 'sam'),
 ]
-TG_PAGES = 6   # сколько страниц выдачи тянуть (1 страница ~20 постов)
-# ===================================================================
+TG_PAGES = 6
 
-NEWS_STOP = ['по итогам', 'определил', 'сообщает', 'стало известно', 'рейтинг',
-             'итоги', 'подвели', 'назвали', 'выбрал', 'выбрала', 'выбрали',
-             'затронет', 'запланированы рейсы', 'по вторникам']
+# Публичные сообщества ВК (короткое имя из URL, без авторизации)
+VK_CHANNELS = [
+    # ('kudago', 'msk'),
+    # ('afisha_orenburg', 'ore'),
+]
+# =======================================
 
-EVENT_WORDS = ['приглашаем','фестиваль','концерт','выставка','спектакль','мастер-класс',
-               'премьера','диджей','dj','квиз','стендап','шоу','гастроли','open air',
-               'ярмарка','праздник','дискотека','вечеринка','программа','живой звук',
-               'показ','музыкальн','концертн','спектакл','вечер','ужин','квартирник',
-               'хор','оркестр','балет','опера','стендап','комедия','тренаж','мастер класс']
-EVENT_EMOJI = ['🎄','🎉','🎶','🎵','🎤','🎭','🎬','🎨','🍷','🎁','🎊','🥳','🎈','🎆','🎇','🎻','🎸','🥂']
+NEWS_STOP = [
+    'по итогам', 'определил', 'сообщает', 'стало известно', 'рейтинг',
+    'итоги', 'подвели', 'назвали', 'выбрал', 'выбрала', 'выбрали',
+    'затронет', 'запланированы рейсы', 'по вторникам',
+]
 
-def get(url):
+EVENT_WORDS = [
+    'приглашаем', 'фестиваль', 'концерт', 'выставка', 'спектакль', 'мастер-класс',
+    'премьера', 'диджей', 'dj', 'квиз', 'стендап', 'шоу', 'гастроли', 'open air',
+    'ярмарка', 'праздник', 'дискотека', 'вечеринка', 'программа', 'живой звук',
+    'показ', 'музыкальн', 'концертн', 'спектакл', 'вечер', 'ужин', 'квартирник',
+    'хор', 'оркестр', 'балет', 'опера', 'комедия', 'тренинг', 'лекция', 'митап',
+]
+EVENT_EMOJI = ['🎄', '🎉', '🎶', '🎵', '🎤', '🎭', '🎬', '🎨', '🍷', '🎁', '🎊', '🥳', '🎈', '🎆', '🎇', '🎻', '🎸', '🥂']
+
+
+def get(url, timeout=30):
     try:
-        return requests.get(url, headers=HEADERS, timeout=30).text
+        r = requests.get(url, headers=HEADERS, timeout=timeout)
+        if r.status_code >= 400:
+            return ''
+        return r.text
     except Exception as e:
         print('GET error', url, str(e)[:60])
         return ''
 
+
 def norm(s):
     return re.sub(r'\s+', ' ', s or '').strip()
+
 
 def untag(h):
     h = re.sub(r'(?is)<(script|style).*?</\1>', ' ', h)
     h = re.sub(r'(?i)<br\s*/?>', '\n', h)
     return html.unescape(re.sub(r'(?s)<[^>]+>', '\n', h))
 
+
 def lines(h):
     return [norm(x) for x in untag(h).split('\n') if norm(x)]
 
-MON = {'янв':1,'фев':2,'мар':3,'апр':4,'мая':5,'май':5,'июн':6,'июл':7,
-       'авг':8,'сен':9,'окт':10,'ноя':11,'дек':12}
+
+MON = {
+    'янв': 1, 'фев': 2, 'мар': 3, 'апр': 4, 'мая': 5, 'май': 5,
+    'июн': 6, 'июл': 7, 'авг': 8, 'сен': 9, 'окт': 10, 'ноя': 11, 'дек': 12,
+}
+
+
 def _mon(w):
     w = (w or '').lower()
-    for k in ['янв','фев','мар','апр','мая','июн','июл','авг','сен','окт','ноя','дек']:
-        if w.startswith(k): return MON[k]
+    for k in ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек']:
+        if w.startswith(k):
+            return MON[k]
     return None
+
 
 def _mk(mn, d):
     now = date.today()
-    try: dt = date(now.year, mn, d)
-    except: return None
+    try:
+        dt = date(now.year, mn, d)
+    except ValueError:
+        return None
     if dt < now - timedelta(days=30):
-        try: dt = date(now.year + 1, mn, d)
-        except: return None
+        try:
+            dt = date(now.year + 1, mn, d)
+        except ValueError:
+            return None
     return dt
+
 
 def collect_dates(text):
     out = set()
     for mm in re.finditer(r'(январ\w*|феврал\w*|март\w*|апрел\w*|ма[йя]\w*|июн\w*|июл\w*|август\w*|сентябр\w*|октябр\w*|ноябр\w*|декабр\w*)', text, re.I):
         mn = _mon(mm.group(1))
-        if not mn: continue
+        if not mn:
+            continue
         window = text[max(0, mm.start() - 90):mm.start()]
         for dm in re.finditer(r'(\d{1,2})(?:\s*(?:[–—\-]|по)\s*(\d{1,2}))?', window):
-            a = int(dm.group(1)); b = dm.group(2)
-            if not (1 <= a <= 31): continue
+            a = int(dm.group(1))
+            b = dm.group(2)
+            if not (1 <= a <= 31):
+                continue
             if b:
                 b = int(b)
                 if 1 <= b <= 31 and b >= a:
                     for d in range(a, b + 1):
                         dt = _mk(mn, d)
-                        if dt: out.add(dt)
+                        if dt:
+                            out.add(dt)
                 else:
                     dt = _mk(mn, a)
-                    if dt: out.add(dt)
+                    if dt:
+                        out.add(dt)
             else:
                 dt = _mk(mn, a)
-                if dt: out.add(dt)
+                if dt:
+                    out.add(dt)
     for dm in re.finditer(r'(\d{1,2})\s*[.–\-]\s*(\d{1,2})(?:\s*[.–\-]\s*(\d{2,4}))?', text):
-        d = int(dm.group(1)); mn = int(dm.group(2))
-        if not (1 <= d <= 31 and 1 <= mn <= 12): continue
-        dt = _mk(mn, d)
-        if dt: out.add(dt)
+        d = int(dm.group(1))
+        mn = int(dm.group(2))
+        if 1 <= d <= 31 and 1 <= mn <= 12:
+            dt = _mk(mn, d)
+            if dt:
+                out.add(dt)
     return sorted(out)
+
 
 def _city(t):
     tl = (t or '').lower()
-    if 'москв' in tl or 'мытищ' in tl or 'красногорск' in tl or 'химк' in tl: return 'msk'
-    if 'петербург' in tl or 'питер' in tl or 'спб' in tl: return 'spb'
-    if 'самар' in tl: return 'sam'
-    if 'оренбург' in tl or 'орск' in tl: return 'ore'
+    if any(x in tl for x in ['москв', 'мытищ', 'красногорск', 'химк']):
+        return 'msk'
+    if any(x in tl for x in ['петербург', 'питер', 'спб']):
+        return 'spb'
+    if 'самар' in tl:
+        return 'sam'
+    if any(x in tl for x in ['оренбург', 'орск']):
+        return 'ore'
     return None
 
+
 def _bad_title(t):
-    if not t or len(t) < 8: return True
-    if re.match(r'^\d{2}\.\d{2}\.\d{2,4}', t): return True
-    if re.fullmatch(r'[\W\d]+', t): return True
-    if t.lower() in ('реклама', 'подробнее', 'еще мероприятия'): return True
+    if not t or len(t) < 8:
+        return True
+    if re.match(r'^\d{2}\.\d{2}\.\d{2,4}', t):
+        return True
+    if re.fullmatch(r'[\W\d]+', t):
+        return True
+    if t.lower() in ('реклама', 'подробнее', 'еще мероприятия'):
+        return True
     return False
+
 
 def _title_after(L, idx):
     for w in L[idx:idx + 6]:
-        if _bad_title(w): continue
-        if re.fullmatch(r'[\W\d]+', w): continue
-        if 'Россия' in w and len(w) < 25: continue
-        if _city(w) and len(w) < 25: continue
+        if _bad_title(w) or re.fullmatch(r'[\W\d]+', w):
+            continue
+        if 'Россия' in w and len(w) < 25:
+            continue
+        if _city(w) and len(w) < 25:
+            continue
         return w.replace(' Хит', '')[:140]
     return ''
+
 
 def _href_for(raw, title, base):
     tl = title.lower()
@@ -123,61 +178,124 @@ def _href_for(raw, title, base):
                 return urljoin(base, h)
     return base
 
+
 def src_ict2go():
     base = 'https://ict2go.ru/events/'
     raw = get(base)
-    if not raw: return []
-    L = lines(raw); ev = []
+    if not raw:
+        return []
+    L = lines(raw)
+    ev = []
     for i, x in enumerate(L):
-        ds = re.findall(r'\d{2}\.\d{2}\.\d{2,4}', x)
-        if not ds or len(x) > 60: continue
+        if not re.findall(r'\d{2}\.\d{2}\.\d{2,4}', x) or len(x) > 60:
+            continue
         dts = collect_dates(x)
-        if not dts: continue
-        city = _city(x); k = i + 1
+        if not dts:
+            continue
+        city = _city(x)
+        k = i + 1
         if not city:
             for j in range(i + 1, min(i + 6, len(L))):
-                if _city(L[j]): city = _city(L[j]); k = j + 1; break
-        if not city: continue
+                if _city(L[j]):
+                    city = _city(L[j])
+                    k = j + 1
+                    break
+        if not city:
+            continue
         title = _title_after(L, k)
-        if not title: continue
-        ev.append({'title': title, 's': dts[0].isoformat(), 'e': dts[-1].isoformat(),
-                   'city': city, 'url': _href_for(raw, title, base), 'src': 'ict2go', 'place': '', 'price': ''})
+        if not title:
+            continue
+        ev.append({
+            'title': title, 's': dts[0].isoformat(), 'e': dts[-1].isoformat(),
+            'city': city, 'url': _href_for(raw, title, base), 'src': 'ict2go', 'place': '', 'price': '',
+        })
     return ev
 
+
 def src_allevents(city, slug):
-    base = 'https://all-events.ru/events/calendar/city-is-%s/?bxajaxid=/' % slug
+    base = f'https://all-events.ru/events/calendar/city-is-{slug}/?bxajaxid=/'
     raw = get(base)
-    if not raw: return []
-    L = lines(raw); ev = []
+    if not raw:
+        return []
+    L = lines(raw)
+    ev = []
     for i, x in enumerate(L):
-        ds = re.findall(r'\d{2}\.\d{2}\.\d{2,4}', x)
-        if not ds or len(x) > 60: continue
+        if not re.findall(r'\d{2}\.\d{2}\.\d{2,4}', x) or len(x) > 60:
+            continue
         dts = collect_dates(x)
-        if not dts: continue
+        if not dts:
+            continue
         ctx = ' '.join(L[i + 1:i + 4])
         cc = _city(ctx) or _city(x) or city
         title = L[i - 1] if i else ''
-        if _bad_title(title): title = _title_after(L, i + 1)
-        if _bad_title(title): continue
-        ev.append({'title': title, 's': dts[0].isoformat(), 'e': dts[-1].isoformat(),
-                   'city': cc, 'url': _href_for(raw, title, base) or 'https://all-events.ru/events/',
-                   'src': 'all-events', 'place': '', 'price': ''})
+        if _bad_title(title):
+            title = _title_after(L, i + 1)
+        if _bad_title(title):
+            continue
+        ev.append({
+            'title': title, 's': dts[0].isoformat(), 'e': dts[-1].isoformat(),
+            'city': cc, 'url': _href_for(raw, title, base) or 'https://all-events.ru/events/',
+            'src': 'all-events', 'place': '', 'price': '',
+        })
     return ev
+
+
+def src_kudago(city, location_slug):
+    url = f'https://kudago.com/public-api/v1.4/events/?location={location_slug}&page_size=50&fields=title,site_url,dates,place,price'
+    try:
+        r = requests.get(url, headers=HEADERS, timeout=20)
+        if r.status_code != 200:
+            return []
+        data = r.json().get('results', [])
+    except Exception:
+        return []
+    today = date.today()
+    out = []
+    for item in data:
+        title = norm(item.get('title'))
+        if _bad_title(title):
+            continue
+        dates = item.get('dates') or []
+        valid = []
+        for d in dates:
+            start_ts = d.get('start')
+            if start_ts and start_ts > 0:
+                dt = date.fromtimestamp(start_ts)
+                if dt >= today - timedelta(days=1):
+                    valid.append(dt)
+        if not valid:
+            continue
+        place = norm((item.get('place') or {}).get('title'))
+        price = norm(item.get('price'))
+        out.append({
+            'title': title[:140],
+            's': min(valid).isoformat(),
+            'e': max(valid).isoformat(),
+            'city': city,
+            'url': item.get('site_url') or 'https://kudago.com',
+            'src': 'kudago',
+            'place': place[:60],
+            'price': price[:30],
+        })
+    return out
+
 
 def _post_text(b):
     m = re.search(r'(?is)class="tgme_widget_message_text[^"]*"[^>]*>([\s\S]*?)<div class="tgme_widget_message_footer', b)
-    if m: return m.group(1)
+    if m:
+        return m.group(1)
     m = re.search(r'(?is)class="tgme_widget_message_text[^"]*"[^>]*>([\s\S]*?)</div>', b)
     return m.group(1) if m else ''
+
 
 def _pid(b):
     m = re.search(r'(?is)class="tgme_widget_message_date"[^>]*href="[^"]*/(\d+)"', b)
     return int(m.group(1)) if m else 0
 
+
 def _has_event_marker(low, text):
-    if any(w in low for w in EVENT_WORDS): return True
-    if any(e in text for e in EVENT_EMOJI): return True
-    return False
+    return any(w in low for w in EVENT_WORDS) or any(e in text for e in EVENT_EMOJI)
+
 
 def src_tg_channel(username, city):
     all_blocks = []
@@ -185,63 +303,152 @@ def src_tg_channel(username, city):
     url = 'https://t.me/s/' + username
     for _ in range(TG_PAGES):
         raw = get(url)
-        if not raw or 'tgme_widget_message' not in raw: break
+        if not raw or 'tgme_widget_message' not in raw:
+            break
         blocks = re.split(r'(?i)<div class="tgme_widget_message_wrap', raw)[1:]
-        if not blocks: break
+        if not blocks:
+            break
         ids = []
         for b in blocks:
             pid = _pid(b)
             if pid and pid not in seen:
-                seen.add(pid); all_blocks.append(b); ids.append(pid)
-        if not ids: break
-        url = 'https://t.me/s/' + username + '?before=' + str(min(ids))
-    print('TG', username, 'posts_in_feed=', len(all_blocks))
+                seen.add(pid)
+                all_blocks.append(b)
+                ids.append(pid)
+        if not ids:
+            break
+        url = f'https://t.me/s/{username}?before={min(ids)}'
     ev = []
     for b in all_blocks:
         text = _post_text(b)
-        if not text: continue
+        if not text:
+            continue
         low = text.lower()
-        if any(s in low for s in NEWS_STOP): continue
-        if not _has_event_marker(low, text): continue
+        if any(s in low for s in NEWS_STOP) or not _has_event_marker(low, text):
+            continue
         dts = collect_dates(text)
-        if not dts or len(dts) > 20: continue
-        L = lines(text)
+        if not dts or len(dts) > 20:
+            continue
         title = ''
-        for w in L:
-            if not _bad_title(w) and not collect_dates(w): title = w[:140]; break
-        if _bad_title(title): continue
+        for w in lines(text):
+            if not _bad_title(w) and not collect_dates(w):
+                title = w[:140]
+                break
+        if _bad_title(title):
+            continue
         ml = re.search(r'(?is)class="tgme_widget_message_date"[^>]*href="([^"]+)"', b)
         post = html.unescape(ml.group(1)) if ml else 'https://t.me/' + username
-        print('  +', dts[0].isoformat(), '..', dts[-1].isoformat(), '|', title[:50])
-        ev.append({'title': title, 's': dts[0].isoformat(), 'e': dts[-1].isoformat(),
-                   'city': city, 'url': post, 'src': 'TG:' + username, 'place': '', 'price': ''})
+        ev.append({
+            'title': title, 's': dts[0].isoformat(), 'e': dts[-1].isoformat(),
+            'city': city, 'url': post, 'src': 'TG:' + username, 'place': '', 'price': '',
+        })
     return ev
+
+
+def src_vk_channel(slug, city):
+    url = f'https://m.vk.com/{slug}'
+    raw = get(url)
+    if not raw:
+        return []
+    blocks = re.split(r'(?i)<div[^>]+class="[^"]*wall_item[^"]*"', raw)[1:]
+    ev = []
+    for b in blocks[:40]:
+        text = untag(b)
+        low = text.lower()
+        if any(s in low for s in NEWS_STOP) or not _has_event_marker(low, text):
+            continue
+        dts = collect_dates(text)
+        if not dts or len(dts) > 20:
+            continue
+        title = ''
+        for w in lines(text):
+            if not _bad_title(w) and not collect_dates(w):
+                title = w[:140]
+                break
+        if _bad_title(title):
+            continue
+        ev.append({
+            'title': title, 's': dts[0].isoformat(), 'e': dts[-1].isoformat(),
+            'city': city, 'url': f'https://vk.com/{slug}', 'src': 'VK:' + slug, 'place': '', 'price': '',
+        })
+    return ev
+
 
 def collect():
     ev = []
-    for name, fn in [('ict2go', src_ict2go),
-                     ('all-events moscow', lambda: src_allevents('msk', 'moskva')),
-                     ('all-events samara', lambda: src_allevents('sam', 'samara')),
-                     ('all-events orenburg', lambda: src_allevents('ore', 'orenburg'))]:
-        before = len(ev); ev += fn(); print(name, '->', len(ev) - before)
+    tasks = [
+        ('ict2go', src_ict2go),
+        ('all-events msk', lambda: src_allevents('msk', 'moskva')),
+        ('all-events spb', lambda: src_allevents('spb', 'sankt-peterburg')),
+        ('all-events sam', lambda: src_allevents('sam', 'samara')),
+        ('all-events ore', lambda: src_allevents('ore', 'orenburg')),
+        ('kudago msk', lambda: src_kudago('msk', 'msk')),
+        ('kudago spb', lambda: src_kudago('spb', 'spb')),
+    ]
+    for name, fn in tasks:
+        before = len(ev)
+        ev += fn()
+        print(name, '->', len(ev) - before)
     for username, city in TG_CHANNELS:
-        before = len(ev); ev += src_tg_channel(username, city); print('TG', username, 'TOTAL ->', len(ev) - before)
+        before = len(ev)
+        ev += src_tg_channel(username, city)
+        print('TG', username, '->', len(ev) - before)
+    for slug, city in VK_CHANNELS:
+        before = len(ev)
+        ev += src_vk_channel(slug, city)
+        print('VK', slug, '->', len(ev) - before)
     return ev
+
+
+def fetch_existing_events(acc, ns, tok):
+    url = f'https://api.cloudflare.com/client/v4/accounts/{acc}/storage/kv/namespaces/{ns}/values/events'
+    try:
+        r = requests.get(url, headers={'Authorization': f'Bearer {tok}'}, timeout=30)
+        if r.status_code == 200:
+            data = r.json()
+            return data if isinstance(data, list) else []
+    except Exception as e:
+        print('GET KV error:', str(e)[:120])
+    return []
+
+
+def merge_events(existing, scraped):
+    manual = [e for e in existing if e.get('src') == 'вручную']
+    merged = list(manual)
+    seen = set()
+
+    def key_of(e):
+        t = re.sub(r'\s+', ' ', (e.get('title') or '').lower()).strip()[:60]
+        return (e.get('city') or '', e.get('s') or '', t)
+
+    for e in manual:
+        seen.add(key_of(e))
+    for e in scraped:
+        k = key_of(e)
+        if k not in seen:
+            seen.add(k)
+            merged.append(e)
+    return merged
+
 
 def push(events):
     acc = os.environ.get('CF_ACCOUNT_ID', '').strip()
     ns = os.environ.get('CF_NAMESPACE_ID', '').strip()
     tok = os.environ.get('CF_KV_TOKEN', '').strip()
-    print('DIAG account len=', len(acc), 'ns len=', len(ns), 'token len=', len(tok))
     if not acc or not ns or not tok:
-        print('ERROR: missing secrets'); return
+        print('ERROR: missing secrets')
+        return
+    existing = fetch_existing_events(acc, ns, tok)
+    final_events = merge_events(existing, events)
     url = f'https://api.cloudflare.com/client/v4/accounts/{acc}/storage/kv/namespaces/{ns}/values/events'
-    try:
-        r = requests.put(url, headers={'Authorization': f'Bearer {tok}', 'Content-Type': 'application/json'},
-                         data=json.dumps(events, ensure_ascii=False).encode('utf-8'), timeout=30)
-        print('push', r.status_code, r.text[:300])
-    except Exception as e:
-        print('push ERROR:', str(e)[:200])
+    r = requests.put(
+        url,
+        headers={'Authorization': f'Bearer {tok}', 'Content-Type': 'application/json'},
+        data=json.dumps(final_events, ensure_ascii=False).encode('utf-8'),
+        timeout=30,
+    )
+    print('push', r.status_code, 'total=', len(final_events), r.text[:250])
+
 
 if __name__ == '__main__':
     ev = collect()
