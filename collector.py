@@ -8,7 +8,7 @@ HEADERS = {'User-Agent': UA, 'Accept-Language': 'ru-RU,ru;q=0.9'}
 # === СЮДА ВПИШИ СВОИ КАНАЛЫ-АФИШИ: (юзернейм_без_собаки, город) ===
 # город: msk / spb / sam / ore / online
 TG_CHANNELS = [
-    ('go_orenburg', 'ore'),   # <-- замени на реальный юзернейм канала Go Orenburg
+    ('go_orenburg', 'ore'),
     # ('kuda_poyti_spb', 'spb'),
     # ('afisha_samara', 'sam'),
 ]
@@ -41,7 +41,7 @@ def _mon(w):
     return None
 
 def _mk(mn, d):
-    now = datetime.now()
+    now = date.today()
     try: dt = date(now.year, mn, d)
     except: return None
     if dt < now - timedelta(days=30):
@@ -57,8 +57,8 @@ def collect_dates(text):
     for mm in re.finditer(r'(январ\w*|феврал\w*|март\w*|апрел\w*|ма[йя]\w*|июн\w*|июл\w*|август\w*|сентябр\w*|октябр\w*|ноябр\w*|декабр\w*)', text, re.I):
         mn = _mon(mm.group(1))
         if not mn: continue
-        window = text[max(0, mm.start() - 60):mm.start()]
-        for dm in re.finditer(r'(\d{1,2})(?:\s*[–—-]\s*(\d{1,2}))?', window):
+        window = text[max(0, mm.start() - 80):mm.start()]
+        for dm in re.finditer(r'(\d{1,2})(?:\s*(?:[–—\-]|по)\s*(\d{1,2}))?', window):
             a = int(dm.group(1)); b = dm.group(2)
             if not (1 <= a <= 31): continue
             if b:
@@ -74,7 +74,7 @@ def collect_dates(text):
                 dt = _mk(mn, a)
                 if dt: out.add(dt)
     # б) числовые форматы дд.мм(.гггг) и дд.мм–дд.мм
-    for dm in re.finditer(r'(\d{1,2})\s*[.–-]\s*(\d{1,2})(?:\s*[.–-]\s*(\d{2,4}))?', text):
+    for dm in re.finditer(r'(\d{1,2})\s*[.–\-]\s*(\d{1,2})(?:\s*[.–\-]\s*(\d{2,4}))?', text):
         d = int(dm.group(1)); mn = int(dm.group(2))
         if not (1 <= d <= 31 and 1 <= mn <= 12): continue
         dt = _mk(mn, d)
@@ -166,7 +166,7 @@ def src_tg_channel(username, city):
         if not mt: continue
         text = untag(mt.group(1))
         dts = collect_dates(text)
-        if not dts or len(dts) > 40: continue   # слишком длинный диапазон = не афиша
+        if not dts or len(dts) > 40: continue
         L = lines(mt.group(1))
         title = ''
         for w in L:
