@@ -3,7 +3,7 @@ import json
 import os
 import re
 import time
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from urllib.parse import urljoin, urlparse
 
 import requests
@@ -46,9 +46,7 @@ TG_AFISHA_CHANNELS = [
     ('look_at_stars', 'ore'),
     ('RobinOren', 'ore'),
     ('foodcity56', 'ore'),
-    ('setkaGO', 'ore'),
     ('afishaorb', 'ore'),
-    ('go_orenburg', 'ore'),
     ('afisha56', 'ore'),
     ('afisha_samara', 'sam'),
     ('afishaspbtop', 'spb'),
@@ -140,7 +138,8 @@ WEB_SOURCES = [
     ('russia.ru', 'https://russia.ru/events', 'msk'),
 ]
 
-NEWS_STOP = [
+# Жёсткий стоп-лист только для новостных каналов
+NEWS_STOP_STRICT = [
     'по итогам', 'определил', 'сообщает', 'стало известно', 'рейтинг',
     'итоги', 'подвели', 'назвали', 'выбрал', 'выбрала', 'выбрали',
     'затронет', 'запланированы рейсы', 'дтп', 'пожар', 'пропал человек',
@@ -153,6 +152,13 @@ NEWS_STOP = [
     'вакансии', 'требуется', 'курс валют',
     'штраф', 'налогов', 'инспектор', 'свидетельск', 'фнс',
     'заплатить', 'взыскан', 'неявк', 'госпошлин', 'тариф', 'закон вступит',
+]
+
+# Мягкий стоп-лист для профильных афиш (не режем "мороз", "подарки", "розыгрыш", "реклама" и т.п.)
+AFISHA_STOP_SOFT = [
+    'дтп', 'пожар', 'пропал человек', 'погиб', 'задержали', 'полиция',
+    'прокуратура', 'суд вынес', 'прогноз погоды', 'вакансии', 'требуется',
+    'курс валют', 'ипотека', 'рассрочка',
 ]
 
 UI_JUNK_TITLES = {
@@ -192,13 +198,16 @@ MON = {
 }
 
 JUNK_PATH_RE = re.compile(
-    r'(?i)/(?:login|auth|signin|signup|privacy|policy|terms|about|contacts|faq|search|cart|basket|promo|bonus|map)\b'
+    r'(?i)/(?:login|auth|signin|signup|privacy|policy|terms|about|contacts|faq|search|cart|basket|promo|bonus|map)'
 )
+
+SESSION = requests.Session()
+SESSION.headers.update(HEADERS)
 
 
 def get(url, timeout=25):
     try:
-        r = requests.get(url, headers=HEADERS, timeout=timeout)
+        r = SESSION.get(url, timeout=timeout)
         if r.status_code >= 400:
             print(f'HTTP {r.status_code} {url}')
             return ''
@@ -231,14 +240,16 @@ def _mon(w):
     return None
 
 
-def _mk(mn, d, year_hint=None):
-    now = date.today()
-    yr = year_hint or now.year
+def _mk(mn, d, year_hint=None, ref_date=None):
+    base = ref_date or date.today()
+    yr = year_hint or base.year
     try:
         dt = date(yr, mn, d)
     except ValueError:
         return None
-    if not year_hint and dt < now - timedelta(days=30):
+    # Если ref_date не передан, бережём от автоматического переноса старых постов на +1 год:
+    # переносим вперёд только если дата старше 180 дней (например, декабрь -> январь).
+    if not year_hint and ref_date is None and dt < base - timedelta(days=180):
         try:
             dt = date(yr + 1, mn, d)
         except ValueError:
@@ -246,10 +257,18 @@ def _mk(mn, d, year_hint=None):
     return dt
 
 
-def extract_date_span(text):
-    cleaned = re.sub(r'\b\d{1,2}:\d{2}(?:\s*[–—\-]\s*\d{1,2}:\d{2})?\b', ' ', text)
+def extract_time(text):
+    m = re.search(r'\b(\d{1,2}:\d{2})(?:\s*[–—-]\s*(\d{1,2}:\d{2}))?\b', text or '')
+    if not m:
+        return '', ''
+    return m.group(1), (m.group(2) or '')
+
+
+def extract_date_span(text, ref_date=None):
+    cleaned = re.sub(r'\b\d{1,2}:\d{2}(?:\s*[–—\-]\s*\d{1,2}:\d{2})?\b', ' ', text or '')
     cleaned = re.sub(r'№\s*\d+', ' ', cleaned)
 
+    # 1. Явные диапазоны вида "с 23 декабря 2026 по 10 апреля 2027"
     span_re = re.compile(
         rf'(?i)\b(?:с\s*)?(\d{{1,2}})\s+({MONTHS_RE})(?:\s+(\d{{4}}))?\s*'
         rf'(?:[–—-]|по)\s*(\d{{1,2}})\s+({MONTHS_RE})(?:\s+(\d{{4}}))?'
@@ -259,11 +278,13 @@ def extract_date_span(text):
         d2, m2, y2 = int(m.group(4)), _mon(m.group(5)), int(m.group(6)) if m.group(6) else None
         if not (m1 and m2):
             continue
-        start = _mk(m1, d1, y1)
-        end = _mk(m2, d2, y2 or (start.year + 1 if start and m2 < m1 else (start.year if start else None)))
+        start = _mk(m1, d1, y1, ref_date=ref_date)
+        end_year = y2 or (start.year + 1 if start and m2 < m1 else (start.year if start else None))
+        end = _mk(m2, d2, end_year, ref_date=ref_date)
         if start and end and end >= start and (end - start).days <= 180:
             return start, end
 
+    # 2. Диапазоны в одном месяце: "с 10 по 20 декабря"
     same_mon_re = re.compile(
         rf'(?i)\b(?:с\s*)?(\d{{1,2}})\s*(?:[–—-]|по)\s*(\d{{1,2}})\s+({MONTHS_RE})(?:\s+(\d{{4}}))?'
     )
@@ -272,25 +293,37 @@ def extract_date_span(text):
         mn = _mon(m.group(3))
         yr = int(m.group(4)) if m.group(4) else None
         if mn and d2 >= d1:
-            start = _mk(mn, d1, yr)
-            end = _mk(mn, d2, yr or (start.year if start else None))
+            start = _mk(mn, d1, yr, ref_date=ref_date)
+            end = _mk(mn, d2, yr or (start.year if start else None), ref_date=ref_date)
             if start and end and (end - start).days <= 60:
                 return start, end
 
-    singles = []
+    # 3. Одиночные даты с приоритетом контекста события (исключаем "регистрация до ...", "билеты до ...")
+    candidates = []
     for mm in re.finditer(MONTHS_RE, cleaned, re.I):
         mn = _mon(mm.group(0))
         if not mn:
             continue
-        window = cleaned[max(0, mm.start() - 35):mm.start()]
+        window = cleaned[max(0, mm.start() - 45):mm.start()]
         dm = re.search(r'(?:с\s*|в\s*|до\s*)?(\d{1,2})\s*$', window, re.I)
-        if dm:
-            day_num = int(dm.group(1))
-            if 1 <= day_num <= 31:
-                ym = re.search(r'^\s*(\d{4})', cleaned[mm.end():mm.end() + 8])
-                dt = _mk(mn, day_num, int(ym.group(1)) if ym else None)
-                if dt:
-                    singles.append(dt)
+        if not dm:
+            continue
+        day_num = int(dm.group(1))
+        if not (1 <= day_num <= 31):
+            continue
+        ym = re.search(r'^\s*(\d{4})', cleaned[mm.end():mm.end() + 8])
+        dt = _mk(mn, day_num, int(ym.group(1)) if ym else None, ref_date=ref_date)
+        if not dt:
+            continue
+        wlow = window.lower()
+        score = 0
+        if any(k in wlow for k in ('состоится', 'пройдет', 'пройдёт', 'начало', 'концерт', 'фестиваль', 'выставка', 'спектакль')):
+            score += 3
+        if any(k in wlow for k in ('регистрац', 'заявк', 'билеты до', 'скидка до', 'акция до')):
+            score -= 4
+        if re.search(r'\bдо\s*\d{1,2}\s*$', wlow):
+            score -= 2
+        candidates.append((score, dt))
 
     for dm in re.finditer(r'\b(\d{1,2})\.(\d{1,2})(?:\.(\d{2,4}))?\b', cleaned):
         d, mn = int(dm.group(1)), int(dm.group(2))
@@ -298,23 +331,25 @@ def extract_date_span(text):
         if yr and yr < 100:
             yr += 2000
         if 1 <= d <= 31 and 1 <= mn <= 12:
-            dt = _mk(mn, d, yr)
-            if dt:
-                singles.append(dt)
+            dt = _mk(mn, d, yr, ref_date=ref_date)
+            if not dt:
+                continue
+            window = cleaned[max(0, dm.start() - 40):dm.start()].lower()
+            score = 0
+            if any(k in window for k in ('регистрац', 'заявк', 'до ')):
+                score -= 3
+            candidates.append((score, dt))
 
-    if not singles:
+    if not candidates:
         return None
+
     today = date.today()
-    future = sorted(d for d in singles if d >= today - timedelta(days=1))
-    chosen = future[0] if future else sorted(singles)[-1]
+    # Сначала отбираем даты с максимальным приоритетом, при равенстве — ближайшую будущую
+    max_score = max(c[0] for c in candidates)
+    best_dts = [c[1] for c in candidates if c[0] == max_score]
+    future = sorted(d for d in best_dts if d >= today - timedelta(days=1))
+    chosen = future[0] if future else sorted(best_dts)[-1]
     return chosen, chosen
-
-
-def collect_dates(text):
-    span = extract_date_span(text)
-    if not span:
-        return []
-    return [span[0]] if span[0] == span[1] else [span[0], span[1]]
 
 
 def _extract_place(text):
@@ -336,15 +371,22 @@ def _extract_place(text):
 
 
 def _extract_price(text):
-    tl = text.lower()
-    if 'бесплатно' in tl and 'регистрац' in tl:
-        return 'Бесплатно (регистрация)'
-    if 'вход свободный' in tl or 'свободный вход' in tl or 'бесплатно' in tl:
-        return 'Бесплатно'
-    m = re.search(r'(?:от\s*)?\d[\d\s]{1,6}\s*(?:₽|руб\.?|р\.)', tl)
+    tl = (text or '').lower()
+    # Сначала проверяем явную цену, чтобы "Билет 1500 ₽, детям бесплатно" не превращалось в "Бесплатно"
+    m = re.search(r'(?:от\s*)?(\d[\d\s]{1,6})\s*(?:₽|руб\.?|р\.)', tl)
+    has_free = ('бесплатно' in tl or 'вход свободный' in tl or 'свободный вход' in tl)
+    has_reg = ('регистрац' in tl)
+
     if m:
-        return norm(m.group(0))[:30]
-    return ''
+        price_str = norm(m.group(0))[:30]
+        if has_free:
+            return {'price': price_str + ' (есть бесплатные категории)', 'price_type': 'mixed', 'reg': has_reg}
+        return {'price': price_str, 'price_type': 'paid', 'reg': has_reg}
+    if has_free:
+        if has_reg:
+            return {'price': 'Бесплатно (по регистрации)', 'price_type': 'free', 'reg': True}
+        return {'price': 'Бесплатно', 'price_type': 'free', 'reg': False}
+    return {'price': '', 'price_type': 'unknown', 'reg': has_reg}
 
 
 def _dedupe_adjacent_phrase(t):
@@ -372,6 +414,7 @@ def clean_event_title(raw_title, place='', src=''):
     t = re.sub(r'(?i)\s*\((?:пн|вт|ср|чт|пт|сб|вс)\)', ' ', t)
     t = re.sub(r'(?i)\s+в\s+\d{1,2}:\d{2}\b', ' ', t)
     t = re.sub(r'(?i)\b\d{1,2}\+', ' ', t)
+    t = re.sub(r'(?i)\bбилеты\b.*$', ' ', t)
     t = re.sub(r'(?i)^(?:москва|санкт-петербург|оренбург|самара)\s+(?=[А-ЯЁA-Z«])', '', t)
     cat_re = (
         r'(?i)^(?:спектакли|выставки|мюзиклы|концерты|кино|шоу|'
@@ -425,48 +468,67 @@ def _bad_title(t):
     return bool(re.fullmatch(r'[\W\d]+', t))
 
 
-def extract_event_from_text(raw_text, city, url, src, strict=False):
-    low = raw_text.lower()
-    if any(s in low for s in NEWS_STOP):
+def extract_event_from_text(raw_text, city, url, src, strict=False, ref_date=None):
+    plain = norm(untag(raw_text))
+    low = plain.lower()
+    stop_list = NEWS_STOP_STRICT if strict else AFISHA_STOP_SOFT
+    if any(s in low for s in stop_list):
         return None
     words = EVENT_WORDS_STRICT if strict else EVENT_WORDS_SOFT
     emojis = EVENT_EMOJI_STRICT if strict else EVENT_EMOJI_SOFT
     has_word = any(re.search(rf'\b{re.escape(w)}', low) for w in words)
-    has_emoji = any(e in raw_text for e in emojis)
+    has_emoji = any(e in plain for e in emojis)
     if not (has_word or has_emoji):
         return None
-    span = extract_date_span(raw_text)
+    span = extract_date_span(plain, ref_date=ref_date)
     if not span:
         return None
     start_dt, end_dt = span
     if end_dt < date.today() - timedelta(days=1):
         return None
-    ls = lines(raw_text)
+
+    t_start, t_end = extract_time(plain)
     place = _extract_place(raw_text)
+    price_info = _extract_price(plain)
+
+    # Сначала пробуем найти чистую строку без даты; если пост однострочный — режем дату из неё
+    ls = lines(raw_text)
     title = ''
     for w in ls:
         cand = clean_event_title(w, place, src=src)
-        if not _bad_title(cand) and not extract_date_span(cand):
+        if not _bad_title(cand) and not extract_date_span(cand, ref_date=ref_date):
             title = cand
             break
+    if not title:
+        # Однострочный анонс вида "Концерт группы Север 26 декабря в 19:00, билеты 1 200 ₽"
+        stripped = re.sub(rf'(?i)\b\d{{1,2}}\s+{MONTHS_RE}(?:\s+\d{{4}})?', ' ', plain)
+        stripped = re.sub(r'\b\d{1,2}\.\d{1,2}(?:\.\d{2,4})?\b', ' ', stripped)
+        cand = clean_event_title(stripped, place, src=src)
+        if not _bad_title(cand):
+            title = cand
     if _bad_title(title):
         return None
+
     return {
         'title': title,
         's': start_dt.isoformat(),
         'e': end_dt.isoformat(),
+        't_start': t_start,
+        't_end': t_end,
         'city': city,
         'url': url,
         'src': src,
         'place': place,
-        'price': _extract_price(raw_text),
+        'price': price_info['price'],
+        'price_type': price_info['price_type'],
+        'reg': price_info['reg'],
     }
 
 
 def _scrape_links_page(base_url, city, src):
     raw = get(base_url)
     if not raw or 'ничего не найдено' in raw.lower():
-        return []
+        return None  # None означает ошибку/недоступность источника
     ev, seen = [], set()
     base_host = urlparse(base_url).netloc.lower()
     for m in re.finditer(r'(?is)<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)</a>', raw):
@@ -480,7 +542,8 @@ def _scrape_links_page(base_url, city, src):
         if len(raw_txt) < 6:
             continue
         place = _extract_place(raw_txt)
-        price = _extract_price(raw_txt)
+        price_info = _extract_price(raw_txt)
+        t_start, t_end = extract_time(raw_txt)
         txt = clean_event_title(raw_txt, place, src=src)
         if _bad_title(txt):
             continue
@@ -492,7 +555,7 @@ def _scrape_links_page(base_url, city, src):
             continue
         if src == 'bilet.mos.ru' and parsed.netloc.lower() == base_host and parsed.path in ('', '/'):
             continue
-        k = (href, start_dt.isoformat())
+        k = (href, start_dt.isoformat(), t_start)
         if k in seen:
             continue
         seen.add(k)
@@ -500,11 +563,15 @@ def _scrape_links_page(base_url, city, src):
             'title': txt,
             's': start_dt.isoformat(),
             'e': end_dt.isoformat(),
+            't_start': t_start,
+            't_end': t_end,
             'city': city,
             'url': href,
             'src': src,
             'place': place,
-            'price': price,
+            'price': price_info['price'],
+            'price_type': price_info['price_type'],
+            'reg': price_info['reg'],
         })
     return ev
 
@@ -513,7 +580,7 @@ def src_ict2go():
     base = 'https://ict2go.ru/events/'
     raw = get(base)
     if not raw:
-        return []
+        return None
     L = lines(raw)
     ev = []
     for i, x in enumerate(L):
@@ -532,11 +599,15 @@ def src_ict2go():
             'title': title,
             's': start_dt.isoformat(),
             'e': end_dt.isoformat(),
+            't_start': '',
+            't_end': '',
             'city': 'msk',
             'url': base,
             'src': 'ict2go',
             'place': '',
             'price': '',
+            'price_type': 'unknown',
+            'reg': False,
         })
     return ev
 
@@ -545,7 +616,7 @@ def src_allevents(city, slug):
     base = f'https://all-events.ru/events/calendar/city-is-{slug}/?bxajaxid=/'
     raw = get(base)
     if not raw:
-        return []
+        return None
     L = lines(raw)
     ev = []
     for i, x in enumerate(L):
@@ -564,11 +635,15 @@ def src_allevents(city, slug):
             'title': title,
             's': start_dt.isoformat(),
             'e': end_dt.isoformat(),
+            't_start': '',
+            't_end': '',
             'city': city,
             'url': 'https://all-events.ru/events/',
             'src': 'all-events',
             'place': '',
             'price': '',
+            'price_type': 'unknown',
+            'reg': False,
         })
     return ev
 
@@ -581,37 +656,53 @@ def src_kudago(city, location_slug):
         f'&page_size=100&fields=title,site_url,dates,place,price'
     )
     try:
-        r = requests.get(url, headers=HEADERS, timeout=20)
+        r = SESSION.get(url, timeout=20)
         if r.status_code != 200:
-            return []
+            return None
         data = r.json().get('results', [])
     except Exception:
-        return []
+        return None
     today = date.today()
     out = []
     for item in data:
         title = clean_event_title(item.get('title'), src='kudago')
         if _bad_title(title):
             continue
-        valid = []
-        for d in (item.get('dates') or []):
-            ts = d.get('start')
-            if ts and date.fromtimestamp(ts) >= today - timedelta(days=1):
-                valid.append(date.fromtimestamp(ts))
-        if not valid:
-            continue
         place_title = norm((item.get('place') or {}).get('title'))[:60]
-        price_val = norm(item.get('price'))[:30]
-        out.append({
-            'title': title,
-            's': min(valid).isoformat(),
-            'e': max(valid).isoformat(),
-            'city': city,
-            'url': item.get('site_url') or 'https://kudago.com',
-            'src': 'kudago',
-            'place': place_title,
-            'price': price_val,
-        })
+        raw_price = norm(item.get('price'))
+        price_info = _extract_price(raw_price)
+        # Сохраняем каждый сеанс KudaGo отдельно, чтобы не превращать 24 и 27 декабря в 24–27
+        seen_sessions = set()
+        for d in (item.get('dates') or []):
+            ts_s = d.get('start')
+            ts_e = d.get('end') or ts_s
+            if not ts_s:
+                continue
+            dt_s = date.fromtimestamp(ts_s)
+            dt_e = date.fromtimestamp(ts_e) if ts_e >= ts_s else dt_s
+            if dt_e < today - timedelta(days=1):
+                continue
+            t_start = datetime.fromtimestamp(ts_s).strftime('%H:%M')
+            if t_start == '00:00':
+                t_start = ''
+            sk = (dt_s.isoformat(), dt_e.isoformat(), t_start)
+            if sk in seen_sessions:
+                continue
+            seen_sessions.add(sk)
+            out.append({
+                'title': title,
+                's': dt_s.isoformat(),
+                'e': dt_e.isoformat(),
+                't_start': t_start,
+                't_end': '',
+                'city': city,
+                'url': item.get('site_url') or 'https://kudago.com',
+                'src': 'kudago',
+                'place': place_title,
+                'price': price_info['price'] or raw_price[:30],
+                'price_type': price_info['price_type'],
+                'reg': price_info['reg'],
+            })
     return out
 
 
@@ -628,6 +719,16 @@ def _post_text(b):
     return ''
 
 
+def _post_date(b):
+    m = re.search(r'(?is)<time[^>]+datetime="(\d{4}-\d{2}-\d{2})', b)
+    if not m:
+        return None
+    try:
+        return date.fromisoformat(m.group(1))
+    except ValueError:
+        return None
+
+
 def _pid(b):
     m = re.search(r'(?is)class="tgme_widget_message_date"[^>]*href="[^"]*/(\d+)"', b)
     return int(m.group(1)) if m else 0
@@ -636,9 +737,13 @@ def _pid(b):
 def src_tg_channel(username, city, strict=False):
     all_blocks, seen = [], set()
     url = 'https://t.me/s/' + username
+    got_any_page = False
     for _ in range(TG_PAGES):
         raw = get(url)
-        if not raw or 'tgme_widget_message' not in raw:
+        if not raw:
+            break
+        got_any_page = True
+        if 'tgme_widget_message' not in raw:
             break
         blocks = re.split(r'(?i)<div class="tgme_widget_message_wrap', raw)[1:]
         if not blocks:
@@ -653,14 +758,17 @@ def src_tg_channel(username, city, strict=False):
         if not ids:
             break
         url = f'https://t.me/s/{username}?before={min(ids)}'
+    if not got_any_page:
+        return None
     ev = []
     for b in all_blocks:
         text = _post_text(b)
         if not text:
             continue
+        post_dt = _post_date(b)
         ml = re.search(r'(?is)class="tgme_widget_message_date"[^>]*href="([^"]+)"', b)
         post = html.unescape(ml.group(1)) if ml else 'https://t.me/' + username
-        item = extract_event_from_text(text, city, post, 'TG:' + username, strict=strict)
+        item = extract_event_from_text(text, city, post, 'TG:' + username, strict=strict, ref_date=post_dt)
         if item:
             ev.append(item)
     return ev
@@ -669,7 +777,7 @@ def src_tg_channel(username, city, strict=False):
 def _fetch_vk_html(slug):
     for url in (f'https://m.vk.com/{slug}', f'https://vk.com/{slug}'):
         try:
-            r = requests.get(url, headers=HEADERS, timeout=25, allow_redirects=True)
+            r = SESSION.get(url, timeout=25, allow_redirects=True)
             txt = r.text or ''
             low = txt.lower()
             if r.status_code >= 400 or not txt:
@@ -686,7 +794,7 @@ def _fetch_vk_html(slug):
 def src_vk_channel(slug, city):
     raw, final_url = _fetch_vk_html(slug)
     if not raw:
-        return []
+        return None
     blocks = re.split(r'(?i)<div[^>]+class="[^"]*(?:wall_item|wi_body|pi_text)[^"]*"', raw)[1:]
     if not blocks:
         blocks = re.findall(r'(?is)<div[^>]*class="[^"]*post[^"]*"[^>]*>[\s\S]{80,4000}?</div>', raw)
@@ -703,94 +811,127 @@ def src_vk_channel(slug, city):
 
 def collect():
     ev = []
+    failed_sources = set()
+    ok_sources = set()
+
     tasks = [('ict2go', src_ict2go)]
     for name, url, city in WEB_SOURCES:
         tasks.append((name, lambda u=url, c=city, s=name: _scrape_links_page(u, c, s)))
     for city, slugs in CITY_SLUGS.items():
-        tasks.append((f'all-events {city}', lambda c=city, s=slugs['allevents']: src_allevents(c, s)))
-        tasks.append((
-            f'gorodzovet {city}',
-            lambda c=city, s=slugs['gorodov']: _scrape_links_page(
-                f'https://gorodzovet.ru/{s}/weekend/', c, 'gorodzovet'
-            ),
-        ))
-        tasks.append((
-            f'afisha.ru {city}',
-            lambda c=city, s=slugs['afisha']: _scrape_links_page(
-                f'https://www.afisha.ru/{s}/events/na-vyhodnye/', c, 'afisha.ru'
-            ),
-        ))
-        tasks.append((
-            f'timepad {city}',
-            lambda c=city, s=slugs['timepad']: _scrape_links_page(
-                f'https://afisha.timepad.ru/{s}/events', c, 'timepad'
-            ),
-        ))
-        tasks.append((
-            f'afisha-gorodov {city}',
-            lambda c=city, s=slugs['gorodov']: _scrape_links_page(
-                f'https://afisha-gorodov.ru/{s}/', c, 'afisha-gorodov'
-            ),
-        ))
+        tasks.append((f'all-events', lambda c=city, s=slugs['allevents']: src_allevents(c, s)))
+        tasks.append(('gorodzovet', lambda c=city, s=slugs['gorodov']: _scrape_links_page(f'https://gorodzovet.ru/{s}/weekend/', c, 'gorodzovet')))
+        tasks.append(('afisha.ru', lambda c=city, s=slugs['afisha']: _scrape_links_page(f'https://www.afisha.ru/{s}/events/na-vyhodnye/', c, 'afisha.ru')))
+        tasks.append(('timepad', lambda c=city, s=slugs['timepad']: _scrape_links_page(f'https://afisha.timepad.ru/{s}/events', c, 'timepad')))
+        tasks.append(('afisha-gorodov', lambda c=city, s=slugs['gorodov']: _scrape_links_page(f'https://afisha-gorodov.ru/{s}/', c, 'afisha-gorodov')))
         if slugs['kudago']:
-            tasks.append((f'kudago {city}', lambda c=city, s=slugs['kudago']: src_kudago(c, s)))
+            tasks.append(('kudago', lambda c=city, s=slugs['kudago']: src_kudago(c, s)))
 
-    for name, fn in tasks:
-        before = len(ev)
-        ev += fn()
-        print(name, '->', len(ev) - before)
+    for src_name, fn in tasks:
+        res = fn()
+        if res is None:
+            failed_sources.add(src_name)
+            print(src_name, '-> FAILED (keeping previous)')
+        else:
+            ok_sources.add(src_name)
+            ev += res
+            print(src_name, '->', len(res))
+
     for username, city in TG_AFISHA_CHANNELS:
-        before = len(ev)
-        ev += src_tg_channel(username, city, strict=False)
-        print('TG-AFISHA', username, '->', len(ev) - before)
+        src_name = 'TG:' + username
+        res = src_tg_channel(username, city, strict=False)
+        if res is None:
+            failed_sources.add(src_name)
+            print('TG-AFISHA', username, '-> FAILED')
+        else:
+            ok_sources.add(src_name)
+            ev += res
+            print('TG-AFISHA', username, '->', len(res))
+
     for username, city in TG_NEWS_CHANNELS:
-        before = len(ev)
-        ev += src_tg_channel(username, city, strict=True)
-        print('TG-NEWS', username, '->', len(ev) - before)
+        src_name = 'TG:' + username
+        res = src_tg_channel(username, city, strict=True)
+        if res is None:
+            failed_sources.add(src_name)
+            print('TG-NEWS', username, '-> FAILED')
+        else:
+            ok_sources.add(src_name)
+            ev += res
+            print('TG-NEWS', username, '->', len(res))
+
     for slug, city in VK_CHANNELS:
-        before = len(ev)
-        ev += src_vk_channel(slug, city)
-        print('VK', slug, '->', len(ev) - before)
+        src_name = 'VK:' + slug
+        res = src_vk_channel(slug, city)
+        if res is None:
+            failed_sources.add(src_name)
+            print('VK', slug, '-> FAILED')
+        else:
+            ok_sources.add(src_name)
+            ev += res
+            print('VK', slug, '->', len(res))
 
     by_city = {}
     for e in ev:
         by_city[e['city']] = by_city.get(e['city'], 0) + 1
-    print('BY_CITY:', by_city)
-    return ev
+    print('BY_CITY:', by_city, 'FAILED:', len(failed_sources))
+    return ev, ok_sources, failed_sources
 
 
 def fetch_kv_json(acc, ns, tok, key):
     url = f'https://api.cloudflare.com/client/v4/accounts/{acc}/storage/kv/namespaces/{ns}/values/{key}'
     try:
-        r = requests.get(url, headers={'Authorization': f'Bearer {tok}'}, timeout=30)
-        if r.status_code == 200:
-            data = r.json()
-            return data if isinstance(data, list) else []
+        r = SESSION.get(url, headers={'Authorization': f'Bearer {tok}'}, timeout=30)
+        if r.status_code == 404:
+            return []
+        if r.status_code != 200:
+            print(f'GET KV {key} HTTP {r.status_code}')
+            return None
+        data = r.json()
+        return data if isinstance(data, list) else []
     except Exception as e:
         print(f'GET KV {key} error:', str(e)[:120])
-    return []
+        return None
 
 
-def merge_events(existing, scraped, blacklist):
+def _norm_key(e):
+    title = re.sub(r'[^\wа-яёa-z0-9]+', ' ', (e.get('title') or '').lower()).strip()[:60]
+    place = re.sub(r'[^\wа-яёa-z0-9]+', ' ', (e.get('place') or '').lower()).strip()[:30]
+    return (e.get('city') or '', e.get('s') or '', e.get('t_start') or '', title, place)
+
+
+def merge_events(existing, scraped, blacklist, failed_sources):
+    today_str = (date.today() - timedelta(days=1)).isoformat()
     blocked = {re.sub(r'\s+', ' ', str(x).lower()).strip()[:60] for x in blacklist if x}
-    manual = [e for e in existing if e.get('src') == 'вручную']
-    merged = list(manual)
-    seen = set()
-    for e in manual:
-        t_man = re.sub(r'\s+', ' ', (e.get('title') or '').lower()).strip()[:60]
-        seen.add((e.get('city') or '', e.get('s') or '', t_man))
-    for e in scraped:
+
+    # Сохраняем все ручные события и события тех источников, которые в этом прогоне упали
+    kept = []
+    for e in existing:
+        if e.get('src') == 'вручную':
+            kept.append(e)
+        elif e.get('src') in failed_sources and (e.get('e') or e.get('s') or '') >= today_str:
+            kept.append(e)
+
+    by_key = {}
+    for e in kept + scraped:
         t_norm = re.sub(r'\s+', ' ', (e.get('title') or '').lower()).strip()[:60]
-        if t_norm in blocked or _bad_title(t_norm):
+        if e.get('src') != 'вручную' and (t_norm in blocked or _bad_title(t_norm)):
             continue
-        k = (e.get('city') or '', e.get('s') or '', t_norm)
-        if k not in seen:
-            seen.add(k)
-            merged.append(e)
-    return merged
+        k = _norm_key(e)
+        prev = by_key.get(k)
+        if not prev:
+            by_key[k] = e
+        else:
+            # Оставляем более полную карточку (приоритет: ручная > цена > место > время)
+            prev_score = (10 if prev.get('src') == 'вручную' else 0) + bool(prev.get('price')) + bool(prev.get('place')) + bool(prev.get('t_start'))
+            new_score = (10 if e.get('src') == 'вручную' else 0) + bool(e.get('price')) + bool(e.get('place')) + bool(e.get('t_start'))
+            if new_score > prev_score:
+                by_key[k] = e
+
+    result = list(by_key.values())
+    result.sort(key=lambda x: (x.get('s') or '', x.get('t_start') or '99:99', x.get('title') or ''))
+    return result
 
 
-def push(events):
+def push(events, failed_sources):
     acc = os.environ.get('CF_ACCOUNT_ID', '').strip()
     ns = os.environ.get('CF_NAMESPACE_ID', '').strip()
     tok = os.environ.get('CF_KV_TOKEN', '').strip()
@@ -801,20 +942,26 @@ def push(events):
         print('SKIP PUSH: scraped events is empty')
         return
     existing = fetch_kv_json(acc, ns, tok, 'events')
+    if existing is None:
+        print('ABORT PUSH: failed to read existing events from KV')
+        return
     blacklist = fetch_kv_json(acc, ns, tok, 'blacklist')
-    final_events = merge_events(existing, events, blacklist)
+    if blacklist is None:
+        blacklist = []
+
+    final_events = merge_events(existing, events, blacklist, failed_sources)
     url = f'https://api.cloudflare.com/client/v4/accounts/{acc}/storage/kv/namespaces/{ns}/values/events'
-    r = requests.put(
+    r = SESSION.put(
         url,
         headers={'Authorization': f'Bearer {tok}', 'Content-Type': 'application/json'},
         data=json.dumps(final_events, ensure_ascii=False).encode('utf-8'),
         timeout=30,
     )
-    print('push', r.status_code, 'total=', len(final_events), r.text[:250])
+    print('push', r.status_code, 'total=', len(final_events), 'kept_failed=', len(failed_sources), r.text[:250])
 
 
 if __name__ == '__main__':
-    ev = collect()
-    print('collected', len(ev))
+    ev, ok_src, fail_src = collect()
+    print('collected', len(ev), 'ok_sources=', len(ok_src), 'failed_sources=', len(fail_src))
     if os.environ.get('DRY_RUN') != '1':
-        push(ev)
+        push(ev, fail_src)
