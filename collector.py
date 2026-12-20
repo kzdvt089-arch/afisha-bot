@@ -14,6 +14,10 @@ TG_CHANNELS = [
 ]
 # ===================================================================
 
+NEWS_STOP = ['по итогам', 'определил', 'сообщает', 'стало известно', 'рейтинг',
+             'итоги', 'подвели', 'назвали', 'выбрал', 'выбрала', 'выбрали',
+             'открыл', 'открыла', 'запустил', 'запустила', 'завершил', 'завершила']
+
 def get(url):
     try:
         return requests.get(url, headers=HEADERS, timeout=30).text
@@ -50,14 +54,12 @@ def _mk(mn, d):
     return dt
 
 def collect_dates(text):
-    """Понимает: 23–29 декабря, 23–24 и 27–29 декабря, С 23 по 29 декабря,
-    26 декабря, 23.12.2026, 26–27.12, 12 января и т.п. Возвращает список date."""
     out = set()
-    # а) месяц словами: берём окно перед словом и вытаскиваем числа/диапазоны
+    # месяц словами: числа/диапазоны стоят ПЕРЕД словом месяца
     for mm in re.finditer(r'(январ\w*|феврал\w*|март\w*|апрел\w*|ма[йя]\w*|июн\w*|июл\w*|август\w*|сентябр\w*|октябр\w*|ноябр\w*|декабр\w*)', text, re.I):
         mn = _mon(mm.group(1))
         if not mn: continue
-        window = text[max(0, mm.start() - 80):mm.start()]
+        window = text[max(0, mm.start() - 90):mm.start()]
         for dm in re.finditer(r'(\d{1,2})(?:\s*(?:[–—\-]|по)\s*(\d{1,2}))?', window):
             a = int(dm.group(1)); b = dm.group(2)
             if not (1 <= a <= 31): continue
@@ -73,7 +75,7 @@ def collect_dates(text):
             else:
                 dt = _mk(mn, a)
                 if dt: out.add(dt)
-    # б) числовые форматы дд.мм(.гггг) и дд.мм–дд.мм
+    # числовые дд.мм(.гггг)
     for dm in re.finditer(r'(\d{1,2})\s*[.–\-]\s*(\d{1,2})(?:\s*[.–\-]\s*(\d{2,4}))?', text):
         d = int(dm.group(1)); mn = int(dm.group(2))
         if not (1 <= d <= 31 and 1 <= mn <= 12): continue
@@ -92,7 +94,7 @@ def _city(t):
 def _bad_title(t):
     if not t or len(t) < 8: return True
     if re.match(r'^\d{2}\.\d{2}\.\d{2,4}', t): return True
-    if re.fullmatch(r'[\d\.\s\-–—:,]+', t): return True
+    if re.fullmatch(r'[\W\d]+', t): return True
     if t.lower() in ('реклама', 'подробнее', 'еще мероприятия'): return True
     return False
 
@@ -156,18 +158,30 @@ def src_allevents(city, slug):
                    'src': 'all-events', 'place': '', 'price': ''})
     return ev
 
+def _post_text(b):
+    """Весь текст поста: от блока text до footer (или до конца блока)."""
+    m = re.search(r'(?is)class="tgme_widget_message_text[^"]*"[^>]*>([\s\S]*?)<div class="tgme_widget_message_footer', b)
+    if m: return m.group(1)
+    m = re.search(r'(?is)class="tgme_widget_message_text[^"]*"[^>]*>([\s\S]*?)</div>', b)
+    return m.group(1) if m else ''
+
 def src_tg_channel(username, city):
     raw = get('https://t.me/s/' + username)
     if not raw or 'tgme_widget_message' not in raw:
+        print('TG', username, 'EMPTY html')
         return []
+    blocks = re.split(r'(?i)<div class="tgme_widget_message_wrap', raw)[1:]
+    print('TG', username, 'posts_in_feed=', len(blocks))
     ev = []
-    for b in re.split(r'(?i)<div class="tgme_widget_message_wrap', raw)[1:]:
-        mt = re.search(r'(?is)class="tgme_widget_message_text[^"]*"[^>]*>(.*?)</div>', b)
-        if not mt: continue
-        text = untag(mt.group(1))
+    for b in blocks:
+        text = _post_text(b)
+        if not text: continue
         dts = collect_dates(text)
         if not dts or len(dts) > 40: continue
-        L = lines(mt.group(1))
+        low = text.lower()
+        if any(s in low for s in NEWS_STOP):
+            continue
+        L = lines(text)
         title = ''
         for w in L:
             if not _bad_title(w) and not collect_dates(w):
@@ -175,6 +189,7 @@ def src_tg_channel(username, city):
         if _bad_title(title): continue
         ml = re.search(r'(?is)class="tgme_widget_message_date"[^>]*href="([^"]+)"', b)
         post = html.unescape(ml.group(1)) if ml else 'https://t.me/' + username
+        print('  +', dts[0].isoformat(), '..', dts[-1].isoformat(), '|', title[:50])
         ev.append({'title': title, 's': dts[0].isoformat(), 'e': dts[-1].isoformat(),
                    'city': city, 'url': post, 'src': 'TG:' + username, 'place': '', 'price': ''})
     return ev
@@ -187,7 +202,7 @@ def collect():
                      ('all-events orenburg', lambda: src_allevents('ore', 'orenburg'))]:
         before = len(ev); ev += fn(); print(name, '->', len(ev) - before)
     for username, city in TG_CHANNELS:
-        before = len(ev); ev += src_tg_channel(username, city); print('TG', username, '->', len(ev) - before)
+        before = len(ev); ev += src_tg_channel(username, city); print('TG', username, 'TOTAL ->', len(ev) - before)
     return ev
 
 def push(events):
