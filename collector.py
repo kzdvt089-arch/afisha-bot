@@ -55,6 +55,17 @@ TG_AFISHA_CHANNELS = [
     ('afishams', 'msk'),
     ('afisha', 'msk'),
     ('kudago', 'msk'),
+    ('shodim_msk', 'msk'),
+    ('moscow_dla_was', 'msk'),
+    ('msk_af', 'msk'),
+    ('dgmoskva', 'msk'),
+    ('moskvasdetmi', 'msk'),
+    ('ritmMoscow', 'msk'),
+    ('moscowculturelife', 'msk'),
+    ('msk_deti', 'msk'),
+    ('moscow_snob', 'msk'),
+    ('mcktime', 'msk'),
+    ('uptown_moscow', 'msk'),
     ('moscowach', 'msk'),
     ('smp_racing', 'msk'),
     ('smp_rskg', 'msk'),
@@ -239,7 +250,6 @@ def extract_date_span(text):
     cleaned = re.sub(r'\b\d{1,2}:\d{2}(?:\s*[–—\-]\s*\d{1,2}:\d{2})?\b', ' ', text)
     cleaned = re.sub(r'№\s*\d+', ' ', cleaned)
 
-    # 1. Явные диапазоны вида "с 23 декабря 2026 по 10 апреля 2027" или "23 декабря — 3 апреля"
     span_re = re.compile(
         rf'(?i)\b(?:с\s*)?(\d{{1,2}})\s+({MONTHS_RE})(?:\s+(\d{{4}}))?\s*'
         rf'(?:[–—-]|по)\s*(\d{{1,2}})\s+({MONTHS_RE})(?:\s+(\d{{4}}))?'
@@ -254,7 +264,6 @@ def extract_date_span(text):
         if start and end and end >= start and (end - start).days <= 180:
             return start, end
 
-    # 2. Диапазоны в одном месяце: "с 10 по 20 декабря" или "10–20.12"
     same_mon_re = re.compile(
         rf'(?i)\b(?:с\s*)?(\d{{1,2}})\s*(?:[–—-]|по)\s*(\d{{1,2}})\s+({MONTHS_RE})(?:\s+(\d{{4}}))?'
     )
@@ -268,7 +277,6 @@ def extract_date_span(text):
             if start and end and (end - start).days <= 60:
                 return start, end
 
-    # 3. Одиночные даты (без склеивания случайных чисел в период)
     singles = []
     for mm in re.finditer(MONTHS_RE, cleaned, re.I):
         mn = _mon(mm.group(0))
@@ -329,7 +337,9 @@ def _extract_place(text):
 
 def _extract_price(text):
     tl = text.lower()
-    if 'вход свободный' in tl or 'бесплатно' in tl:
+    if 'бесплатно' in tl and 'регистрац' in tl:
+        return 'Бесплатно (регистрация)'
+    if 'вход свободный' in tl or 'свободный вход' in tl or 'бесплатно' in tl:
         return 'Бесплатно'
     m = re.search(r'(?:от\s*)?\d[\d\s]{1,6}\s*(?:₽|руб\.?|р\.)', tl)
     if m:
