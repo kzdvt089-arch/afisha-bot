@@ -11,13 +11,9 @@ import requests
 UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36'
 HEADERS = {'User-Agent': UA, 'Accept-Language': 'ru-RU,ru;q=0.9'}
 
-# === ОТКРЫТЫЕ КАНАЛЫ ===
-TG_CHANNELS = [
+# === АФИШНЫЕ TG-КАНАЛЫ (мягкий фильтр) ===
+TG_AFISHA_CHANNELS = [
     ('look_at_stars', 'ore'),
-    ('orenburg', 'ore'),
-    ('orenburg_media', 'ore'),
-    ('orenburg_smi', 'ore'),
-    ('press_sluzhba56', 'ore'),
     ('RobinOren', 'ore'),
     ('foodcity56', 'ore'),
     ('afishaorb', 'ore'),
@@ -29,6 +25,15 @@ TG_CHANNELS = [
     ('afishams', 'msk'),
     ('afisha', 'msk'),
 ]
+
+# === НОВОСТНЫЕ TG-КАНАЛЫ (строгий фильтр событий) ===
+TG_NEWS_CHANNELS = [
+    ('orenburg', 'ore'),
+    ('orenburg_media', 'ore'),
+    ('orenburg_smi', 'ore'),
+    ('press_sluzhba56', 'ore'),
+]
+
 TG_PAGES = 8
 
 VK_CHANNELS = [
@@ -49,25 +54,41 @@ VK_CHANNELS = [
     ('neurobussines_6', 'ore'),
     ('nashivgorodeoren', 'ore'),
 ]
-# =======================
+# ==================================================
 
 NEWS_STOP = [
     'по итогам', 'определил', 'сообщает', 'стало известно', 'рейтинг',
     'итоги', 'подвели', 'назвали', 'выбрал', 'выбрала', 'выбрали',
     'затронет', 'запланированы рейсы', 'дтп', 'пожар', 'пропал человек',
     'погиб', 'задержали', 'полиция', 'прокуратура', 'суд вынес',
+    # погода и ЧС
+    'похолодан', 'потеплен', 'мороз', 'синоптик', 'прогноз погоды',
+    'снегопад', 'гололед', 'гололёд', 'метель', 'штормовое', 'ветер до',
+    'температура воздуха', 'осадки', 'гидромет', 'мчс предупреждает',
+    'надвигается',
+    # реклама и бытовой мусор
+    'подарки', 'нашли подарки', 'реклама', 'erid', 'скидка', 'акция в',
+    'промокод', 'розыгрыш', 'подписывайтесь', 'рассрочка', 'ипотека',
+    'вакансии', 'требуется', 'курс валют',
 ]
 
-EVENT_WORDS = [
-    'приглашаем', 'фестиваль', 'концерт', 'выставка', 'спектакль', 'мастер-класс',
-    'премьера', 'диджей', 'dj', 'квиз', 'стендап', 'шоу', 'гастроли', 'open air',
-    'ярмарка', 'праздник', 'дискотека', 'вечеринка', 'программа', 'живой звук',
-    'показ', 'музыкальн', 'концертн', 'спектакл', 'вечер', 'ужин', 'квартирник',
-    'хор', 'оркестр', 'балет', 'опера', 'комедия', 'тренинг', 'лекция', 'митап',
-    'казино', 'экскурси', 'турнир', 'встреча', 'открытие', 'ёлка', 'елка',
-    'вход свободный', 'регистраци', 'билет', 'начало в',
+EVENT_WORDS_STRICT = [
+    'фестиваль', 'концерт', 'выставка', 'спектакль', 'мастер-класс',
+    'премьера', 'диджей', 'dj', 'квиз', 'стендап', 'шоу', 'гастроли',
+    'open air', 'ярмарка', 'дискотека', 'вечеринка', 'живой звук',
+    'кинопоказ', 'квартирник', 'оркестр', 'балет', 'опера', 'комедия',
+    'тренинг', 'лекция', 'митап', 'экскурси', 'турнир', 'форум',
+    'конференц', 'покупка билетов', 'купить билет',
 ]
-EVENT_EMOJI = ['🎄', '🎉', '🎶', '🎵', '🎤', '🎭', '🎬', '🎨', '🍷', '🎁', '🎊', '🥳', '🎈', '🎆', '🎇', '🎻', '🎸', '🥂', '🎲', '🎧', '📍', '🗓', '📅']
+
+EVENT_WORDS_SOFT = EVENT_WORDS_STRICT + [
+    'приглашаем', 'праздник', 'показ', 'музыкальн', 'концертн',
+    'спектакл', 'ужин', 'хор', 'встреча', 'открытие', 'ёлка', 'елка',
+    'вход свободный', 'регистраци', 'билет',
+]
+
+EVENT_EMOJI_STRICT = ['🎶', '🎵', '🎤', '🎭', '🎬', '🎨', '🎻', '🎸', '🎧']
+EVENT_EMOJI_SOFT = EVENT_EMOJI_STRICT + ['🎉', '🍷', '🎊', '🥳', '🎈', '🎆', '🎇', '🥂', '🎲']
 
 
 def get(url, timeout=25):
@@ -125,12 +146,16 @@ def _mk(mn, d):
 
 
 def collect_dates(text):
+    # Убираем время вида 19:00–23:00 и номера № 9, чтобы не путать с датами
+    cleaned = re.sub(r'\b\d{1,2}:\d{2}(?:\s*[–—\-]\s*\d{1,2}:\d{2})?\b', ' ', text)
+    cleaned = re.sub(r'№\s*\d+', ' ', cleaned)
+
     out = set()
-    for mm in re.finditer(r'(январ\w*|феврал\w*|март\w*|апрел\w*|ма[йя]\w*|июн\w*|июл\w*|август\w*|сентябр\w*|октябр\w*|ноябр\w*|декабр\w*)', text, re.I):
+    for mm in re.finditer(r'(январ\w*|феврал\w*|март\w*|апрел\w*|ма[йя]\w*|июн\w*|июл\w*|август\w*|сентябр\w*|октябр\w*|ноябр\w*|декабр\w*)', cleaned, re.I):
         mn = _mon(mm.group(1))
         if not mn:
             continue
-        window = text[max(0, mm.start() - 140):mm.start()]
+        window = cleaned[max(0, mm.start() - 140):mm.start()]
         for dm in re.finditer(r'(?:с\s*)?(\d{1,2})(?:\s*(?:[–—\-]|по)\s*(\d{1,2}))?', window, re.I):
             a = int(dm.group(1))
             b = dm.group(2)
@@ -147,7 +172,7 @@ def collect_dates(text):
             dt = _mk(mn, a)
             if dt:
                 out.add(dt)
-    for dm in re.finditer(r'(\d{1,2})\s*[.–\-]\s*(\d{1,2})(?:\s*[.–\-]\s*(\d{2,4}))?', text):
+    for dm in re.finditer(r'\b(\d{1,2})\.(\d{1,2})(?:\.(\d{2,4}))?\b', cleaned):
         d = int(dm.group(1))
         mn = int(dm.group(2))
         if 1 <= d <= 31 and 1 <= mn <= 12:
@@ -187,7 +212,7 @@ def _bad_title(t):
 def _extract_place(ls):
     for w in ls:
         wl = w.lower()
-        if any(k in wl for k in ['📍', 'адрес:', 'место:', 'ул.', 'пр.', 'пр-т', 'трц ', 'тц ', 'музей', 'театр', 'клуб ', 'бар ', 'ресторан', 'кафе ']):
+        if any(k in wl for k in ['адрес:', 'место:', 'ул.', 'пр.', 'пр-т', 'трц ', 'тц ', 'музей', 'театр', 'клуб ', 'бар ', 'ресторан', 'кафе ']):
             return re.sub(r'^[📍\s]+', '', w)[:60]
     return ''
 
@@ -202,14 +227,18 @@ def _extract_price(text):
     return ''
 
 
-def extract_event_from_text(raw_text, city, url, src):
+def extract_event_from_text(raw_text, city, url, src, strict=False):
     low = raw_text.lower()
     if any(s in low for s in NEWS_STOP):
         return None
-    if not (any(w in low for w in EVENT_WORDS) or any(e in raw_text for e in EVENT_EMOJI)):
+    words = EVENT_WORDS_STRICT if strict else EVENT_WORDS_SOFT
+    emojis = EVENT_EMOJI_STRICT if strict else EVENT_EMOJI_SOFT
+    if not (any(w in low for w in words) or any(e in raw_text for e in emojis)):
         return None
     dts = collect_dates(raw_text)
-    if not dts or len(dts) > 31:
+    if not dts or len(dts) > 14:
+        return None
+    if (dts[-1] - dts[0]).days > 21:
         return None
     ls = lines(raw_text)
     title = ''
@@ -413,7 +442,7 @@ def _pid(b):
     return int(m.group(1)) if m else 0
 
 
-def src_tg_channel(username, city):
+def src_tg_channel(username, city, strict=False):
     all_blocks = []
     seen = set()
     url = 'https://t.me/s/' + username
@@ -441,18 +470,14 @@ def src_tg_channel(username, city):
             continue
         ml = re.search(r'(?is)class="tgme_widget_message_date"[^>]*href="([^"]+)"', b)
         post = html.unescape(ml.group(1)) if ml else 'https://t.me/' + username
-        item = extract_event_from_text(text, city, post, 'TG:' + username)
+        item = extract_event_from_text(text, city, post, 'TG:' + username, strict=strict)
         if item:
             ev.append(item)
     return ev
 
 
 def _fetch_vk_html(slug):
-    urls = [
-        f'https://m.vk.com/{slug}',
-        f'https://vk.com/{slug}',
-    ]
-    for url in urls:
+    for url in (f'https://m.vk.com/{slug}', f'https://vk.com/{slug}'):
         try:
             r = requests.get(
                 url,
@@ -489,7 +514,7 @@ def src_vk_channel(slug, city):
         text = untag(b)
         if len(text) < 25:
             continue
-        item = extract_event_from_text(text, city, final_url, 'VK:' + slug)
+        item = extract_event_from_text(text, city, final_url, 'VK:' + slug, strict=True)
         if item:
             ev.append(item)
     return ev
@@ -512,10 +537,14 @@ def collect():
         before = len(ev)
         ev += fn()
         print(name, '->', len(ev) - before)
-    for username, city in TG_CHANNELS:
+    for username, city in TG_AFISHA_CHANNELS:
         before = len(ev)
-        ev += src_tg_channel(username, city)
-        print('TG', username, '->', len(ev) - before)
+        ev += src_tg_channel(username, city, strict=False)
+        print('TG-AFISHA', username, '->', len(ev) - before)
+    for username, city in TG_NEWS_CHANNELS:
+        before = len(ev)
+        ev += src_tg_channel(username, city, strict=True)
+        print('TG-NEWS', username, '->', len(ev) - before)
     for slug, city in VK_CHANNELS:
         before = len(ev)
         ev += src_vk_channel(slug, city)
@@ -528,19 +557,20 @@ def collect():
     return ev
 
 
-def fetch_existing_events(acc, ns, tok):
-    url = f'https://api.cloudflare.com/client/v4/accounts/{acc}/storage/kv/namespaces/{ns}/values/events'
+def fetch_kv_json(acc, ns, tok, key):
+    url = f'https://api.cloudflare.com/client/v4/accounts/{acc}/storage/kv/namespaces/{ns}/values/{key}'
     try:
         r = requests.get(url, headers={'Authorization': f'Bearer {tok}'}, timeout=30)
         if r.status_code == 200:
             data = r.json()
             return data if isinstance(data, list) else []
     except Exception as e:
-        print('GET KV error:', str(e)[:120])
+        print(f'GET KV {key} error:', str(e)[:120])
     return []
 
 
-def merge_events(existing, scraped):
+def merge_events(existing, scraped, blacklist):
+    blocked = {re.sub(r'\s+', ' ', str(x).lower()).strip()[:60] for x in blacklist if x}
     manual = [e for e in existing if e.get('src') == 'вручную']
     merged = list(manual)
     seen = set()
@@ -552,7 +582,10 @@ def merge_events(existing, scraped):
     for e in manual:
         seen.add(key_of(e))
     for e in scraped:
-        k = key_of(e)
+        t_norm = re.sub(r'\s+', ' ', (e.get('title') or '').lower()).strip()[:60]
+        if t_norm in blocked:
+            continue
+        k = (e.get('city') or '', e.get('s') or '', t_norm)
         if k not in seen:
             seen.add(k)
             merged.append(e)
@@ -566,8 +599,9 @@ def push(events):
     if not acc or not ns or not tok:
         print('ERROR: missing secrets')
         return
-    existing = fetch_existing_events(acc, ns, tok)
-    final_events = merge_events(existing, events)
+    existing = fetch_kv_json(acc, ns, tok, 'events')
+    blacklist = fetch_kv_json(acc, ns, tok, 'blacklist')
+    final_events = merge_events(existing, events, blacklist)
     url = f'https://api.cloudflare.com/client/v4/accounts/{acc}/storage/kv/namespaces/{ns}/values/events'
     r = requests.put(
         url,
