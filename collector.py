@@ -11,9 +11,8 @@ import requests
 UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36'
 HEADERS = {'User-Agent': UA, 'Accept-Language': 'ru-RU,ru;q=0.9'}
 
-# === ВСЕ ТВОИ ОТКРЫТЫЕ КАНАЛЫ ===
+# === ОТКРЫТЫЕ КАНАЛЫ ===
 TG_CHANNELS = [
-    # Оренбург (из твоего списка, без дублей и без закрытой invite-ссылки)
     ('look_at_stars', 'ore'),
     ('orenburg', 'ore'),
     ('orenburg_media', 'ore'),
@@ -23,7 +22,6 @@ TG_CHANNELS = [
     ('foodcity56', 'ore'),
     ('afishaorb', 'ore'),
     ('setkaGO', 'ore'),
-    # Остальные города
     ('go_orenburg', 'ore'),
     ('afisha56', 'ore'),
     ('afisha_samara', 'sam'),
@@ -51,7 +49,7 @@ VK_CHANNELS = [
     ('neurobussines_6', 'ore'),
     ('nashivgorodeoren', 'ore'),
 ]
-# =================================
+# =======================
 
 NEWS_STOP = [
     'по итогам', 'определил', 'сообщает', 'стало известно', 'рейтинг',
@@ -323,18 +321,15 @@ def src_gorodzovet(city, slug):
     if not raw:
         return []
     ev = []
+    today = date.today()
+    off = (6 - today.weekday() + 7) % 7
+    sat = today + timedelta(days=off)
     for m in re.finditer(r'(?is)<a[^>]+href="([^"]*/event/[^"]+)"[^>]*>([\s\S]*?)</a>', raw):
         href = urljoin(base, html.unescape(m.group(1)))
         txt = norm(untag(m.group(2)))
         if _bad_title(txt):
             continue
-        dts = collect_dates(txt)
-        if not dts:
-            # Берём ближайшие выходные по умолчанию, если карточка со страницы /weekend/
-            today = date.today()
-            off = (6 - today.weekday() + 7) % 7
-            sat = today + timedelta(days=off)
-            dts = [sat, sat + timedelta(days=1)]
+        dts = collect_dates(txt) or [sat, sat + timedelta(days=1)]
         ev.append({
             'title': txt[:140], 's': dts[0].isoformat(), 'e': dts[-1].isoformat(),
             'city': city, 'url': href, 'src': 'gorodzovet', 'place': '', 'price': '',
@@ -452,15 +447,49 @@ def src_tg_channel(username, city):
     return ev
 
 
+def _fetch_vk_html(slug):
+    urls = [
+        f'https://m.vk.com/{slug}',
+        f'https://vk.com/{slug}',
+    ]
+    for url in urls:
+        try:
+            r = requests.get(
+                url,
+                headers={
+                    'User-Agent': UA,
+                    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+                    'Accept-Language': 'ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7',
+                },
+                timeout=25,
+                allow_redirects=True,
+            )
+            txt = r.text or ''
+            low = txt.lower()
+            if r.status_code >= 400 or not txt:
+                continue
+            if 'captcha' in low or ('вход в вконтакте' in low and 'wall_item' not in low):
+                print(f'  VK {slug}: blocked/auth ({r.status_code}, final={r.url})')
+                continue
+            return txt, str(r.url)
+        except Exception as e:
+            print(f'  VK {slug}: err {str(e)[:60]}')
+    return '', f'https://vk.com/{slug}'
+
+
 def src_vk_channel(slug, city):
-    raw = get(f'https://m.vk.com/{slug}')
+    raw, final_url = _fetch_vk_html(slug)
     if not raw:
         return []
-    blocks = re.split(r'(?i)<div[^>]+class="[^"]*wall_item[^"]*"', raw)[1:]
+    blocks = re.split(r'(?i)<div[^>]+class="[^"]*(?:wall_item|wi_body|pi_text)[^"]*"', raw)[1:]
+    if not blocks:
+        blocks = re.findall(r'(?is)<div[^>]*class="[^"]*post[^"]*"[^>]*>[\s\S]{80,4000}?</div>', raw)
     ev = []
-    for b in blocks[:40]:
+    for b in blocks[:50]:
         text = untag(b)
-        item = extract_event_from_text(text, city, f'https://vk.com/{slug}', 'VK:' + slug)
+        if len(text) < 25:
+            continue
+        item = extract_event_from_text(text, city, final_url, 'VK:' + slug)
         if item:
             ev.append(item)
     return ev
