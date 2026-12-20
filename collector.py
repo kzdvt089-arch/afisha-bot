@@ -11,8 +11,16 @@ import requests
 UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36'
 HEADERS = {'User-Agent': UA, 'Accept-Language': 'ru-RU,ru;q=0.9'}
 
+CITY_SLUGS = {
+    'msk': {'timepad': 'moscow', 'gorodov': 'moskva', 'afisha': 'msk', 'allevents': 'moskva', 'kudago': 'msk'},
+    'spb': {'timepad': 'saint-petersburg', 'gorodov': 'sankt-peterburg', 'afisha': 'spb', 'allevents': 'sankt-peterburg', 'kudago': 'spb'},
+    'sam': {'timepad': 'samara', 'gorodov': 'samara', 'afisha': 'samara', 'allevents': 'samara', 'kudago': None},
+    'ore': {'timepad': 'orenburg', 'gorodov': 'orenburg', 'afisha': 'orenburg', 'allevents': 'orenburg', 'kudago': None},
+}
+
 # === АФИШНЫЕ TG-КАНАЛЫ (мягкий фильтр) ===
 TG_AFISHA_CHANNELS = [
+    # Оренбург и регионы
     ('look_at_stars', 'ore'),
     ('RobinOren', 'ore'),
     ('foodcity56', 'ore'),
@@ -22,10 +30,22 @@ TG_AFISHA_CHANNELS = [
     ('afisha56', 'ore'),
     ('afisha_samara', 'sam'),
     ('afishaspbtop', 'spb'),
+    # Москва и площадки
     ('afishams', 'msk'),
     ('afisha', 'msk'),
     ('kudago', 'msk'),
     ('moscowach', 'msk'),
+    ('smp_racing', 'msk'),
+    ('smp_rskg', 'msk'),
+    ('moscowraceway_official', 'msk'),
+    ('depomos', 'msk'),
+    ('trivokzaladepo', 'msk'),
+    ('detstvo_msk', 'msk'),
+    ('moscowfests', 'msk'),
+    ('parkyauza_news', 'msk'),
+    ('russpassmag', 'msk'),
+    ('TimepadRU', 'msk'),
+    ('gowithRussia', 'msk'),
 ]
 
 # === НОВОСТНЫЕ TG-КАНАЛЫ (строгий фильтр событий) ===
@@ -39,6 +59,7 @@ TG_NEWS_CHANNELS = [
 TG_PAGES = 12
 
 VK_CHANNELS = [
+    # Оренбург
     ('foodcity_orenburg', 'ore'),
     ('zima_v_orenburge', 'ore'),
     ('molodoren', 'ore'),
@@ -55,6 +76,29 @@ VK_CHANNELS = [
     ('afisha_orenburg', 'ore'),
     ('neurobussines_6', 'ore'),
     ('nashivgorodeoren', 'ore'),
+    # Москва
+    ('afishamsk1', 'msk'),
+    ('besplatmoscow', 'msk'),
+    ('wherefree', 'msk'),
+    ('afishabestmsk', 'msk'),
+    ('kidsmsk', 'msk'),
+    ('club199764571', 'msk'),
+    ('freemosevents', 'msk'),
+    ('mosholidays', 'msk'),
+    ('msk_u_events', 'msk'),
+    ('afisha777', 'msk'),
+    ('busnesgame', 'msk'),
+    ('all_event_vk_msk', 'msk'),
+    ('mskweek', 'msk'),
+    ('vhodmsc', 'msk'),
+    ('treningi_moscow', 'msk'),
+    ('sukhodolskiypro', 'msk'),
+    ('club25096480', 'msk'),
+    ('biznesdni', 'msk'),
+    ('businessclub56', 'msk'),
+    ('silnoe_okruzhenie', 'msk'),
+    ('expocentrmsk', 'msk'),
+    ('mos.afisha', 'msk'),
 ]
 # ==================================================
 
@@ -294,6 +338,39 @@ def _title_after(L, idx):
     return ''
 
 
+def _scrape_links_page(base_url, city, src, href_pattern=r'/(?:event|events|afisha|concert|show|exhibition|theatre)/[^"\'#?]+'):
+    raw = get(base_url)
+    if not raw:
+        return []
+    ev = []
+    seen = set()
+    for m in re.finditer(r'(?is)<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)</a>', raw):
+        href = urljoin(base_url, html.unescape(m.group(1)))
+        if not re.search(href_pattern, href, re.I):
+            continue
+        txt = norm(untag(m.group(2)))
+        if _bad_title(txt) or len(txt) < 10:
+            continue
+        dts = collect_dates(txt)
+        if not dts:
+            continue
+        k = (href, dts[0].isoformat())
+        if k in seen:
+            continue
+        seen.add(k)
+        ev.append({
+            'title': txt[:140],
+            's': dts[0].isoformat(),
+            'e': dts[-1].isoformat(),
+            'city': city,
+            'url': href,
+            'src': src,
+            'place': '',
+            'price': '',
+        })
+    return ev
+
+
 def src_ict2go():
     base = 'https://ict2go.ru/events/'
     raw = get(base)
@@ -356,48 +433,26 @@ def src_allevents(city, slug):
 
 
 def src_gorodzovet(city, slug):
-    base = f'https://gorodzovet.ru/{slug}/weekend/'
-    raw = get(base)
-    if not raw:
-        return []
-    ev = []
-    for m in re.finditer(r'(?is)<a[^>]+href="([^"]*/event/[^"]+)"[^>]*>([\s\S]*?)</a>', raw):
-        href = urljoin(base, html.unescape(m.group(1)))
-        txt = norm(untag(m.group(2)))
-        if _bad_title(txt):
-            continue
-        dts = collect_dates(txt)
-        if not dts:
-            continue
-        ev.append({
-            'title': txt[:140], 's': dts[0].isoformat(), 'e': dts[-1].isoformat(),
-            'city': city, 'url': href, 'src': 'gorodzovet', 'place': '', 'price': '',
-        })
-    return ev
+    return _scrape_links_page(f'https://gorodzovet.ru/{slug}/weekend/', city, 'gorodzovet', r'/event/[^"\'#?]+')
 
 
 def src_afisha_ru(city, slug):
     base = f'https://www.afisha.ru/{slug}/events/na-vyhodnye/'
     raw = get(base)
-    if not raw:
+    if not raw or 'ничего не найдено' in raw.lower():
         return []
-    if 'ничего не найдено' in raw.lower():
-        return []
-    ev = []
-    # Берём только карточки со ссылками на конкретные события/места, без фильтров и промо
-    for m in re.finditer(r'(?is)<a[^>]+href="(/' + re.escape(slug) + r'/(?:concert|theatre|cinema|exhibition|event|events|show)/[^"]+)"[^>]*>([\s\S]*?)</a>', raw):
-        href = urljoin(base, html.unescape(m.group(1)))
-        txt = norm(untag(m.group(2)))
-        if _bad_title(txt) or len(txt) < 10:
-            continue
-        dts = collect_dates(txt)
-        if not dts:
-            continue
-        ev.append({
-            'title': txt[:140], 's': dts[0].isoformat(), 'e': dts[-1].isoformat(),
-            'city': city, 'url': href, 'src': 'afisha.ru', 'place': '', 'price': '',
-        })
-    return ev
+    return _scrape_links_page(
+        base, city, 'afisha.ru',
+        r'/' + re.escape(slug) + r'/(?:concert|theatre|cinema|exhibition|event|events|show)/[^"\'#?]+'
+    )
+
+
+def src_timepad(city, slug):
+    return _scrape_links_page(f'https://afisha.timepad.ru/{slug}/events', city, 'timepad', r'/event/\d+')
+
+
+def src_afisha_gorodov(city, slug):
+    return _scrape_links_page(f'https://afisha-gorodov.ru/{slug}/', city, 'afisha-gorodov', r'/event/[^"\'#?]+')
 
 
 def src_kudago(city, location_slug):
@@ -533,17 +588,25 @@ def collect():
     ev = []
     tasks = [
         ('ict2go', src_ict2go),
-        ('all-events msk', lambda: src_allevents('msk', 'moskva')),
-        ('all-events spb', lambda: src_allevents('spb', 'sankt-peterburg')),
-        ('all-events sam', lambda: src_allevents('sam', 'samara')),
-        ('all-events ore', lambda: src_allevents('ore', 'orenburg')),
-        ('gorodzovet ore', lambda: src_gorodzovet('ore', 'orenburg')),
-        ('gorodzovet msk', lambda: src_gorodzovet('msk', 'moskva')),
-        ('afisha.ru ore', lambda: src_afisha_ru('ore', 'orenburg')),
-        ('afisha.ru msk', lambda: src_afisha_ru('msk', 'msk')),
-        ('kudago msk', lambda: src_kudago('msk', 'msk')),
-        ('kudago spb', lambda: src_kudago('spb', 'spb')),
+        ('expocentr msk', lambda: _scrape_links_page('https://www.expocentr.ru/ru/events/', 'msk', 'expocentr')),
+        ('vdnh msk', lambda: _scrape_links_page('https://expo.vdnh.ru/events', 'msk', 'vdnh')),
+        ('bilet.mos.ru', lambda: _scrape_links_page('https://bilet.mos.ru', 'msk', 'bilet.mos.ru')),
+        ('kudamoscow', lambda: _scrape_links_page('https://kudamoscow.ru', 'msk', 'kudamoscow')),
+        ('ticketland', lambda: _scrape_links_page('https://www.ticketland.ru/afisha', 'msk', 'ticketland')),
+        ('mosmolodezh', lambda: _scrape_links_page('https://mosmolodezh.ru/events', 'msk', 'mosmolodezh')),
+        ('gorbilet msk', lambda: _scrape_links_page('https://gorbilet.ru/msk/', 'msk', 'gorbilet')),
+        ('russia.ru', lambda: _scrape_links_page('https://russia.ru/events', 'msk', 'russia.ru')),
     ]
+
+    for city, slugs in CITY_SLUGS.items():
+        tasks.append((f'all-events {city}', lambda c=city, s=slugs['allevents']: src_allevents(c, s)))
+        tasks.append((f'gorodzovet {city}', lambda c=city, s=slugs['gorodov']: src_gorodzovet(c, s)))
+        tasks.append((f'afisha.ru {city}', lambda c=city, s=slugs['afisha']: src_afisha_ru(c, s)))
+        tasks.append((f'timepad {city}', lambda c=city, s=slugs['timepad']: src_timepad(c, s)))
+        tasks.append((f'afisha-gorodov {city}', lambda c=city, s=slugs['gorodov']: src_afisha_gorodov(c, s)))
+        if slugs['kudago']:
+            tasks.append((f'kudago {city}', lambda c=city, s=slugs['kudago']: src_kudago(c, s)))
+
     for name, fn in tasks:
         before = len(ev)
         ev += fn()
