@@ -11,7 +11,6 @@ import requests
 UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36'
 HEADERS = {'User-Agent': UA, 'Accept-Language': 'ru-RU,ru;q=0.9'}
 
-# Города из структуры бота: msk / spb / sam / ore
 CITY_SLUGS = {
     'msk': {'timepad': 'moscow', 'gorodov': 'moskva', 'afisha': 'msk', 'allevents': 'moskva', 'kudago': 'msk'},
     'spb': {'timepad': 'saint-petersburg', 'gorodov': 'sankt-peterburg', 'afisha': 'spb', 'allevents': 'sankt-peterburg', 'kudago': 'spb'},
@@ -19,7 +18,6 @@ CITY_SLUGS = {
     'ore': {'timepad': 'orenburg', 'gorodov': 'orenburg', 'afisha': 'orenburg', 'allevents': 'orenburg', 'kudago': None},
 }
 
-# Все публичные TG-каналы (без дублей и без закрытого invite)
 TG_AFISHA_CHANNELS = [
     ('look_at_stars', 'ore'),
     ('orenburg', 'ore'),
@@ -59,7 +57,6 @@ TG_NEWS_CHANNELS = [
 ]
 TG_PAGES = 10
 
-# Все ВК-сообщества (vk.ru / m.vk.ru -> m.vk.com / vk.com без авторизации)
 VK_CHANNELS = [
     ('foodcity_orenburg', 'ore'),
     ('zima_v_orenburge', 'ore'),
@@ -101,7 +98,6 @@ VK_CHANNELS = [
     ('mos.afisha', 'msk'),
 ]
 
-# Все веб-источники из твоих списков
 WEB_SOURCES = [
     ('expocentr', 'https://www.expocentr.ru/ru/events/', 'msk'),
     ('vdnh', 'https://expo.vdnh.ru/events', 'msk'),
@@ -428,138 +424,4 @@ def _post_text(b):
     if m:
         return m.group(1)
     m = re.search(r'(?is)class="tgme_widget_message_text[^"]*"[^>]*>([\s\S]*?)</div>', b)
-    return m.group(1) if m else ''
-
-
-def _pid(b):
-    m = re.search(r'(?is)class="tgme_widget_message_date"[^>]*href="[^"]*/(\d+)"', b)
-    return int(m.group(1)) if m else 0
-
-
-def src_tg_channel(username, city, strict=False):
-    all_blocks, seen = [], set()
-    url = 'https://t.me/s/' + username
-    for _ in range(TG_PAGES):
-        raw = get(url)
-        if not raw or 'tgme_widget_message' not in raw:
-            break
-        blocks = re.split(r'(?i)<div class="tgme_widget_message_wrap', raw)[1:]
-        if not blocks:
-            break
-        ids = []
-        for b in blocks:
-            pid = _pid(b)
-            if pid and pid not in seen:
-                seen.add(pid)
-                all_blocks.append(b)
-                ids.append(pid)
-        if not ids:
-            break
-        url = f'https://t.me/s/{username}?before={min(ids)}'
-    ev = []
-    for b in all_blocks:
-        text = _post_text(b)
-        if not text:
-            continue
-        ml = re.search(r'(?is)class="tgme_widget_message_date"[^>]*href="([^"]+)"', b)
-        post = html.unescape(ml.group(1)) if ml else 'https://t.me/' + username
-        item = extract_event_from_text(text, city, post, 'TG:' + username, strict=strict)
-        if item:
-            ev.append(item)
-    return ev
-
-
-def _fetch_vk_html(slug):
-    for url in (f'https://m.vk.com/{slug}', f'https://vk.com/{slug}'):
-        try:
-            r = requests.get(url, headers=HEADERS, timeout=25, allow_redirects=True)
-            txt = r.text or ''
-            low = txt.lower()
-            if r.status_code >= 400 or not txt:
-                continue
-            if 'captcha' in low or ('вход в вконтакте' in low and 'wall_item' not in low):
-                print(f'  VK {slug}: blocked/auth ({r.status_code})')
-                continue
-            return txt, str(r.url)
-        except Exception as e:
-            print(f'  VK {slug}: err {str(e)[:60]}')
-    return '', f'https://vk.com/{slug}'
-
-
-def src_vk_channel(slug, city):
-    raw, final_url = _fetch_vk_html(slug)
-    if not raw:
-        return []
-    blocks = re.split(r'(?i)<div[^>]+class="[^"]*(?:wall_item|wi_body|pi_text)[^"]*"', raw)[1:]
-    if not blocks:
-        blocks = re.findall(r'(?is)<div[^>]*class="[^"]*post[^"]*"[^>]*>[\s\S]{80,4000}?</div>', raw)
-    ev = []
-    for b in blocks[:50]:
-        text = untag(b)
-        if len(text) < 25:
-            continue
-        item = extract_event_from_text(text, city, final_url, 'VK:' + slug, strict=True)
-        if item:
-            ev.append(item)
-    return ev
-
-
-def collect():
-    ev = []
-    tasks = [('ict2go', src_ict2go)]
-    for name, url, city in WEB_SOURCES:
-        tasks.append((name, lambda u=url, c=city, s=name: _scrape_links_page(u, c, s)))
-    for city, slugs in CITY_SLUGS.items():
-        tasks.append((f'all-events {city}', lambda c=city, s=slugs['allevents']: src_allevents(c, s)))
-        tasks.append((f'gorodzovet {city}', lambda c=city, s=slugs['gorodov']: _scrape_links_page(f'https://gorodzovet.ru/{s}/weekend/', c, 'gorodzovet')))
-        tasks.append((f'afisha.ru {city}', lambda c=city, s=slugs['afisha']: _scrape_links_page(f'https://www.afisha.ru/{s}/events/na-vyhodnye/', c, 'afisha.ru')))
-        tasks.append((f'timepad {city}', lambda c=city, s=slugs['timepad']: _scrape_links_page(f'https://afisha.timepad.ru/{s}/events', c, 'timepad')))
-        tasks.append((f'afisha-gorodov {city}', lambda c=city, s=slugs['gorodov']: _scrape_links_page(f'https://afisha-gorodov.ru/{s}/', c, 'afisha-gorodov')))
-        if slugs['kudago']:
-            tasks.append((f'kudago {city}', lambda c=city, s=slugs['kudago']: src_kudago(c, s)))
-
-    for name, fn in tasks:
-        before = len(ev)
-        ev += fn()
-        print(name, '->', len(ev) - before)
-    for username, city in TG_AFISHA_CHANNELS:
-        before = len(ev)
-        ev += src_tg_channel(username, city, strict=False)
-        print('TG-AFISHA', username, '->', len(ev) - before)
-    for username, city in TG_NEWS_CHANNELS:
-        before = len(ev)
-        ev += src_tg_channel(username, city, strict=True)
-        print('TG-NEWS', username, '->', len(ev) - before)
-    for slug, city in VK_CHANNELS:
-        before = len(ev)
-        ev += src_vk_channel(slug, city)
-        print('VK', slug, '->', len(ev) - before)
-
-    by_city = {}
-    for e in ev:
-        by_city[e['city']] = by_city.get(e['city'], 0) + 1
-    print('BY_CITY:', by_city)
-    return ev
-
-
-def fetch_kv_json(acc, ns, tok, key):
-    url = f'https://api.cloudflare.com/client/v4/accounts/{acc}/storage/kv/namespaces/{ns}/values/{key}'
-    try:
-        r = requests.get(url, headers={'Authorization': f'Bearer {tok}'}, timeout=30)
-        if r.status_code == 200:
-            data = r.json()
-            return data if isinstance(data, list) else []
-    except Exception as e:
-        print(f'GET KV {key} error:', str(e)[:120])
-    return []
-
-
-def merge_events(existing, scraped, blacklist):
-    blocked = {re.sub(r'\s+', ' ', str(x).lower()).strip()[:60] for x in blacklist if x}
-    manual = [e for e in existing if e.get('src') == 'вручную']
-    merged = list(manual)
-    seen = set()
-    for e in manual:
-        seen.add((e.get('city') or '', e.get('s') or '', re.sub(r'\s+', ' ', (e.get('title') or '').lower()).strip()[:60]))
-    for e in scraped:
-        t_norm = re.
+    return m.group(1) if m else
