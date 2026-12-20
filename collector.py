@@ -2,6 +2,7 @@ import html
 import json
 import os
 import re
+import time
 from datetime import date, timedelta
 from urllib.parse import urljoin
 
@@ -13,15 +14,13 @@ HEADERS = {'User-Agent': UA, 'Accept-Language': 'ru-RU,ru;q=0.9'}
 # === ОТКРЫТЫЕ КАНАЛЫ БЕЗ АВТОРИЗАЦИИ ===
 TG_CHANNELS = [
     ('go_orenburg', 'ore'),
-    # ('kuda_poyti_spb', 'spb'),
-    # ('afisha_samara', 'sam'),
+    # Впиши сюда точный username канала "Город Еды • Мероприятия" (без @), если он публичный:
+    # ('gorod_edy_orenburg', 'ore'),
 ]
 TG_PAGES = 6
 
-# Публичные сообщества ВК (короткое имя из URL, без авторизации)
 VK_CHANNELS = [
     # ('kudago', 'msk'),
-    # ('afisha_orenburg', 'ore'),
 ]
 # =======================================
 
@@ -37,18 +36,20 @@ EVENT_WORDS = [
     'ярмарка', 'праздник', 'дискотека', 'вечеринка', 'программа', 'живой звук',
     'показ', 'музыкальн', 'концертн', 'спектакл', 'вечер', 'ужин', 'квартирник',
     'хор', 'оркестр', 'балет', 'опера', 'комедия', 'тренинг', 'лекция', 'митап',
+    'казино', 'программа',
 ]
-EVENT_EMOJI = ['🎄', '🎉', '🎶', '🎵', '🎤', '🎭', '🎬', '🎨', '🍷', '🎁', '🎊', '🥳', '🎈', '🎆', '🎇', '🎻', '🎸', '🥂']
+EVENT_EMOJI = ['🎄', '🎉', '🎶', '🎵', '🎤', '🎭', '🎬', '🎨', '🍷', '🎁', '🎊', '🥳', '🎈', '🎆', '🎇', '🎻', '🎸', '🥂', '🎲', '🎧']
 
 
 def get(url, timeout=30):
     try:
         r = requests.get(url, headers=HEADERS, timeout=timeout)
         if r.status_code >= 400:
+            print(f'HTTP {r.status_code} {url}')
             return ''
         return r.text
     except Exception as e:
-        print('GET error', url, str(e)[:60])
+        print('GET error', url, str(e)[:80])
         return ''
 
 
@@ -96,31 +97,28 @@ def _mk(mn, d):
 
 def collect_dates(text):
     out = set()
+    # "с 23 по 29 декабря" / "23–24 и 27–29 декабря"
     for mm in re.finditer(r'(январ\w*|феврал\w*|март\w*|апрел\w*|ма[йя]\w*|июн\w*|июл\w*|август\w*|сентябр\w*|октябр\w*|ноябр\w*|декабр\w*)', text, re.I):
         mn = _mon(mm.group(1))
         if not mn:
             continue
-        window = text[max(0, mm.start() - 90):mm.start()]
-        for dm in re.finditer(r'(\d{1,2})(?:\s*(?:[–—\-]|по)\s*(\d{1,2}))?', window):
+        window = text[max(0, mm.start() - 140):mm.start()]
+        for dm in re.finditer(r'(?:с\s*)?(\d{1,2})(?:\s*(?:[–—\-]|по)\s*(\d{1,2}))?', window, re.I):
             a = int(dm.group(1))
             b = dm.group(2)
             if not (1 <= a <= 31):
                 continue
             if b:
-                b = int(b)
-                if 1 <= b <= 31 and b >= a:
-                    for d in range(a, b + 1):
+                b_int = int(b)
+                if 1 <= b_int <= 31 and b_int >= a:
+                    for d in range(a, b_int + 1):
                         dt = _mk(mn, d)
                         if dt:
                             out.add(dt)
-                else:
-                    dt = _mk(mn, a)
-                    if dt:
-                        out.add(dt)
-            else:
-                dt = _mk(mn, a)
-                if dt:
-                    out.add(dt)
+                    continue
+            dt = _mk(mn, a)
+            if dt:
+                out.add(dt)
     for dm in re.finditer(r'(\d{1,2})\s*[.–\-]\s*(\d{1,2})(?:\s*[.–\-]\s*(\d{2,4}))?', text):
         d = int(dm.group(1))
         mn = int(dm.group(2))
@@ -145,7 +143,7 @@ def _city(t):
 
 
 def _bad_title(t):
-    if not t or len(t) < 8:
+    if not t or len(t) < 6:
         return True
     if re.match(r'^\d{2}\.\d{2}\.\d{2,4}', t):
         return True
@@ -241,13 +239,19 @@ def src_allevents(city, slug):
 
 
 def src_kudago(city, location_slug):
-    url = f'https://kudago.com/public-api/v1.4/events/?location={location_slug}&page_size=50&fields=title,site_url,dates,place,price'
+    since = int(time.time()) - 86400
+    url = (
+        f'https://kudago.com/public-api/v1.4/events/'
+        f'?location={location_slug}&actual_since={since}&page_size=50&fields=title,site_url,dates,place,price'
+    )
     try:
         r = requests.get(url, headers=HEADERS, timeout=20)
         if r.status_code != 200:
+            print(f'kudago {location_slug} HTTP {r.status_code}')
             return []
         data = r.json().get('results', [])
-    except Exception:
+    except Exception as e:
+        print('kudago err', location_slug, str(e)[:80])
         return []
     today = date.today()
     out = []
@@ -255,9 +259,8 @@ def src_kudago(city, location_slug):
         title = norm(item.get('title'))
         if _bad_title(title):
             continue
-        dates = item.get('dates') or []
         valid = []
-        for d in dates:
+        for d in item.get('dates') or []:
             start_ts = d.get('start')
             if start_ts and start_ts > 0:
                 dt = date.fromtimestamp(start_ts)
@@ -327,7 +330,7 @@ def src_tg_channel(username, city):
         if any(s in low for s in NEWS_STOP) or not _has_event_marker(low, text):
             continue
         dts = collect_dates(text)
-        if not dts or len(dts) > 20:
+        if not dts or len(dts) > 31:
             continue
         title = ''
         for w in lines(text):
@@ -346,8 +349,7 @@ def src_tg_channel(username, city):
 
 
 def src_vk_channel(slug, city):
-    url = f'https://m.vk.com/{slug}'
-    raw = get(url)
+    raw = get(f'https://m.vk.com/{slug}')
     if not raw:
         return []
     blocks = re.split(r'(?i)<div[^>]+class="[^"]*wall_item[^"]*"', raw)[1:]
@@ -358,7 +360,7 @@ def src_vk_channel(slug, city):
         if any(s in low for s in NEWS_STOP) or not _has_event_marker(low, text):
             continue
         dts = collect_dates(text)
-        if not dts or len(dts) > 20:
+        if not dts or len(dts) > 31:
             continue
         title = ''
         for w in lines(text):
@@ -397,6 +399,11 @@ def collect():
         before = len(ev)
         ev += src_vk_channel(slug, city)
         print('VK', slug, '->', len(ev) - before)
+
+    by_city = {}
+    for e in ev:
+        by_city[e['city']] = by_city.get(e['city'], 0) + 1
+    print('BY_CITY:', by_city)
     return ev
 
 
@@ -450,7 +457,16 @@ def push(events):
     print('push', r.status_code, 'total=', len(final_events), r.text[:250])
 
 
+def run_self_check():
+    sample = "🎄 ПРЕДНОВОГОДНЯЯ НЕДЕЛЯ В SWEETHEART\nС 23 по 29 декабря. 23–24 и 27–29 декабря живой звук."
+    dts = collect_dates(sample)
+    assert dts and dts[0].isoformat() == '2026-12-23' and dts[-1].isoformat() == '2026-12-29', f'bad dates: {dts}'
+    print('SELF-CHECK OK:', dts[0], '..', dts[-1])
+
+
 if __name__ == '__main__':
+    run_self_check()
     ev = collect()
     print('collected', len(ev))
-    push(ev)
+    if os.environ.get('DRY_RUN') != '1':
+        push(ev)
