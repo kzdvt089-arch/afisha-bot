@@ -11,8 +11,19 @@ import requests
 UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36'
 HEADERS = {'User-Agent': UA, 'Accept-Language': 'ru-RU,ru;q=0.9'}
 
-# === ОТКРЫТЫЕ КАНАЛЫ (проверяй, что t.me/s/<username> отдаёт посты) ===
+# === ВСЕ ТВОИ ОТКРЫТЫЕ КАНАЛЫ ===
 TG_CHANNELS = [
+    # Оренбург (из твоего списка, без дублей и без закрытой invite-ссылки)
+    ('look_at_stars', 'ore'),
+    ('orenburg', 'ore'),
+    ('orenburg_media', 'ore'),
+    ('orenburg_smi', 'ore'),
+    ('press_sluzhba56', 'ore'),
+    ('RobinOren', 'ore'),
+    ('foodcity56', 'ore'),
+    ('afishaorb', 'ore'),
+    ('setkaGO', 'ore'),
+    # Остальные города
     ('go_orenburg', 'ore'),
     ('afisha56', 'ore'),
     ('afisha_samara', 'sam'),
@@ -23,14 +34,30 @@ TG_CHANNELS = [
 TG_PAGES = 8
 
 VK_CHANNELS = [
-    # ('kudago', 'msk'),
+    ('foodcity_orenburg', 'ore'),
+    ('zima_v_orenburge', 'ore'),
+    ('molodoren', 'ore'),
+    ('goragrebeni', 'ore'),
+    ('cool__weekend', 'ore'),
+    ('m_art_museum', 'ore'),
+    ('kudaoren56', 'ore'),
+    ('oren_afisha', 'ore'),
+    ('afishaorb', 'ore'),
+    ('kudashoditsdetmiorenburg', 'ore'),
+    ('orengo1', 'ore'),
+    ('neskuchno56', 'ore'),
+    ('afisha_oren', 'ore'),
+    ('afisha_orenburg', 'ore'),
+    ('neurobussines_6', 'ore'),
+    ('nashivgorodeoren', 'ore'),
 ]
-# ========================================================================
+# =================================
 
 NEWS_STOP = [
     'по итогам', 'определил', 'сообщает', 'стало известно', 'рейтинг',
     'итоги', 'подвели', 'назвали', 'выбрал', 'выбрала', 'выбрали',
-    'затронет', 'запланированы рейсы', 'по вторникам',
+    'затронет', 'запланированы рейсы', 'дтп', 'пожар', 'пропал человек',
+    'погиб', 'задержали', 'полиция', 'прокуратура', 'суд вынес',
 ]
 
 EVENT_WORDS = [
@@ -39,11 +66,13 @@ EVENT_WORDS = [
     'ярмарка', 'праздник', 'дискотека', 'вечеринка', 'программа', 'живой звук',
     'показ', 'музыкальн', 'концертн', 'спектакл', 'вечер', 'ужин', 'квартирник',
     'хор', 'оркестр', 'балет', 'опера', 'комедия', 'тренинг', 'лекция', 'митап',
+    'казино', 'экскурси', 'турнир', 'встреча', 'открытие', 'ёлка', 'елка',
+    'вход свободный', 'регистраци', 'билет', 'начало в',
 ]
-EVENT_EMOJI = ['🎄', '🎉', '🎶', '🎵', '🎤', '🎭', '🎬', '🎨', '🍷', '🎁', '🎊', '🥳', '🎈', '🎆', '🎇', '🎻', '🎸', '🥂', '🎲', '🎧']
+EVENT_EMOJI = ['🎄', '🎉', '🎶', '🎵', '🎤', '🎭', '🎬', '🎨', '🍷', '🎁', '🎊', '🥳', '🎈', '🎆', '🎇', '🎻', '🎸', '🥂', '🎲', '🎧', '📍', '🗓', '📅']
 
 
-def get(url, timeout=30):
+def get(url, timeout=25):
     try:
         r = requests.get(url, headers=HEADERS, timeout=timeout)
         if r.status_code >= 400:
@@ -146,13 +175,73 @@ def _city(t):
 def _bad_title(t):
     if not t or len(t) < 6:
         return True
+    if t.startswith('#') or t.startswith('@') or t.startswith('http'):
+        return True
     if re.match(r'^\d{2}\.\d{2}\.\d{2,4}', t):
         return True
     if re.fullmatch(r'[\W\d]+', t):
         return True
-    if t.lower() in ('реклама', 'подробнее', 'еще мероприятия'):
+    if t.lower() in ('реклама', 'подробнее', 'еще мероприятия', 'читать далее'):
         return True
     return False
+
+
+def _extract_place(ls):
+    for w in ls:
+        wl = w.lower()
+        if any(k in wl for k in ['📍', 'адрес:', 'место:', 'ул.', 'пр.', 'пр-т', 'трц ', 'тц ', 'музей', 'театр', 'клуб ', 'бар ', 'ресторан', 'кафе ']):
+            return re.sub(r'^[📍\s]+', '', w)[:60]
+    return ''
+
+
+def _extract_price(text):
+    tl = text.lower()
+    if 'вход свободный' in tl or 'бесплатно' in tl:
+        return 'Бесплатно'
+    m = re.search(r'(?:от\s*)?\d[\d\s]{1,6}\s*(?:₽|руб\.?|р\.)', tl)
+    if m:
+        return norm(m.group(0))[:30]
+    return ''
+
+
+def extract_event_from_text(raw_text, city, url, src):
+    low = raw_text.lower()
+    if any(s in low for s in NEWS_STOP):
+        return None
+    if not (any(w in low for w in EVENT_WORDS) or any(e in raw_text for e in EVENT_EMOJI)):
+        return None
+    dts = collect_dates(raw_text)
+    if not dts or len(dts) > 31:
+        return None
+    ls = lines(raw_text)
+    title = ''
+    for w in ls:
+        if not _bad_title(w) and not collect_dates(w):
+            title = w[:140]
+            break
+    if _bad_title(title):
+        return None
+    return {
+        'title': title,
+        's': dts[0].isoformat(),
+        'e': dts[-1].isoformat(),
+        'city': city,
+        'url': url,
+        'src': src,
+        'place': _extract_place(ls),
+        'price': _extract_price(raw_text),
+    }
+
+
+def _href_for(raw, title, base):
+    tl = title.lower()
+    for m in re.finditer(r'(?is)<a[^>]+href="([^"]+)"[^>]*>(.*?)</a>', raw):
+        txt = norm(untag(m.group(2)))
+        if txt and len(txt) > 5 and (txt.lower()[:30] in tl or tl[:30] in txt.lower()):
+            h = html.unescape(m.group(1))
+            if h.startswith('http') or h.startswith('/'):
+                return urljoin(base, h)
+    return base
 
 
 def _title_after(L, idx):
@@ -165,17 +254,6 @@ def _title_after(L, idx):
             continue
         return w.replace(' Хит', '')[:140]
     return ''
-
-
-def _href_for(raw, title, base):
-    tl = title.lower()
-    for m in re.finditer(r'(?is)<a[^>]+href="([^"]+)"[^>]*>(.*?)</a>', raw):
-        txt = norm(untag(m.group(2)))
-        if txt and len(txt) > 5 and (txt.lower()[:30] in tl or tl[:30] in txt.lower()):
-            h = html.unescape(m.group(1))
-            if h.startswith('http') or h.startswith('/'):
-                return urljoin(base, h)
-    return base
 
 
 def src_ict2go():
@@ -239,6 +317,56 @@ def src_allevents(city, slug):
     return ev
 
 
+def src_gorodzovet(city, slug):
+    base = f'https://gorodzovet.ru/{slug}/weekend/'
+    raw = get(base)
+    if not raw:
+        return []
+    ev = []
+    for m in re.finditer(r'(?is)<a[^>]+href="([^"]*/event/[^"]+)"[^>]*>([\s\S]*?)</a>', raw):
+        href = urljoin(base, html.unescape(m.group(1)))
+        txt = norm(untag(m.group(2)))
+        if _bad_title(txt):
+            continue
+        dts = collect_dates(txt)
+        if not dts:
+            # Берём ближайшие выходные по умолчанию, если карточка со страницы /weekend/
+            today = date.today()
+            off = (6 - today.weekday() + 7) % 7
+            sat = today + timedelta(days=off)
+            dts = [sat, sat + timedelta(days=1)]
+        ev.append({
+            'title': txt[:140], 's': dts[0].isoformat(), 'e': dts[-1].isoformat(),
+            'city': city, 'url': href, 'src': 'gorodzovet', 'place': '', 'price': '',
+        })
+    return ev
+
+
+def src_afisha_ru(city, slug):
+    base = f'https://www.afisha.ru/{slug}/events/na-vyhodnye/'
+    raw = get(base)
+    if not raw:
+        return []
+    ev = []
+    today = date.today()
+    off = (5 - today.weekday()) % 7
+    sat = today + timedelta(days=off)
+    sun = sat + timedelta(days=1)
+    for m in re.finditer(r'(?is)<a[^>]+href="(/' + re.escape(slug) + r'/[^"]+)"[^>]*>([\s\S]*?)</a>', raw):
+        href = urljoin(base, html.unescape(m.group(1)))
+        txt = norm(untag(m.group(2)))
+        if _bad_title(txt) or len(txt) < 10:
+            continue
+        if any(skip in txt.lower() for skip in ['афиша', 'кино', 'концерты', 'выставки', 'театры', 'войти', 'подписка']):
+            continue
+        dts = collect_dates(txt) or [sat, sun]
+        ev.append({
+            'title': txt[:140], 's': dts[0].isoformat(), 'e': dts[-1].isoformat(),
+            'city': city, 'url': href, 'src': 'afisha.ru', 'place': '', 'price': '',
+        })
+    return ev
+
+
 def src_kudago(city, location_slug):
     since = int(time.time()) - 86400
     url = (
@@ -267,12 +395,12 @@ def src_kudago(city, location_slug):
                     valid.append(dt)
         if not valid:
             continue
-        place = norm((item.get('place') or {}).get('title'))
-        price = norm(item.get('price'))
         out.append({
             'title': title[:140], 's': min(valid).isoformat(), 'e': max(valid).isoformat(),
             'city': city, 'url': item.get('site_url') or 'https://kudago.com',
-            'src': 'kudago', 'place': place[:60], 'price': price[:30],
+            'src': 'kudago',
+            'place': norm((item.get('place') or {}).get('title'))[:60],
+            'price': norm(item.get('price'))[:30],
         })
     return out
 
@@ -288,10 +416,6 @@ def _post_text(b):
 def _pid(b):
     m = re.search(r'(?is)class="tgme_widget_message_date"[^>]*href="[^"]*/(\d+)"', b)
     return int(m.group(1)) if m else 0
-
-
-def _has_event_marker(low, text):
-    return any(w in low for w in EVENT_WORDS) or any(e in text for e in EVENT_EMOJI)
 
 
 def src_tg_channel(username, city):
@@ -320,25 +444,11 @@ def src_tg_channel(username, city):
         text = _post_text(b)
         if not text:
             continue
-        low = text.lower()
-        if any(s in low for s in NEWS_STOP) or not _has_event_marker(low, text):
-            continue
-        dts = collect_dates(text)
-        if not dts or len(dts) > 31:
-            continue
-        title = ''
-        for w in lines(text):
-            if not _bad_title(w) and not collect_dates(w):
-                title = w[:140]
-                break
-        if _bad_title(title):
-            continue
         ml = re.search(r'(?is)class="tgme_widget_message_date"[^>]*href="([^"]+)"', b)
         post = html.unescape(ml.group(1)) if ml else 'https://t.me/' + username
-        ev.append({
-            'title': title, 's': dts[0].isoformat(), 'e': dts[-1].isoformat(),
-            'city': city, 'url': post, 'src': 'TG:' + username, 'place': '', 'price': '',
-        })
+        item = extract_event_from_text(text, city, post, 'TG:' + username)
+        if item:
+            ev.append(item)
     return ev
 
 
@@ -350,23 +460,9 @@ def src_vk_channel(slug, city):
     ev = []
     for b in blocks[:40]:
         text = untag(b)
-        low = text.lower()
-        if any(s in low for s in NEWS_STOP) or not _has_event_marker(low, text):
-            continue
-        dts = collect_dates(text)
-        if not dts or len(dts) > 31:
-            continue
-        title = ''
-        for w in lines(text):
-            if not _bad_title(w) and not collect_dates(w):
-                title = w[:140]
-                break
-        if _bad_title(title):
-            continue
-        ev.append({
-            'title': title, 's': dts[0].isoformat(), 'e': dts[-1].isoformat(),
-            'city': city, 'url': f'https://vk.com/{slug}', 'src': 'VK:' + slug, 'place': '', 'price': '',
-        })
+        item = extract_event_from_text(text, city, f'https://vk.com/{slug}', 'VK:' + slug)
+        if item:
+            ev.append(item)
     return ev
 
 
@@ -378,6 +474,8 @@ def collect():
         ('all-events spb', lambda: src_allevents('spb', 'sankt-peterburg')),
         ('all-events sam', lambda: src_allevents('sam', 'samara')),
         ('all-events ore', lambda: src_allevents('ore', 'orenburg')),
+        ('gorodzovet ore', lambda: src_gorodzovet('ore', 'orenburg')),
+        ('afisha.ru ore', lambda: src_afisha_ru('ore', 'orenburg')),
         ('kudago msk', lambda: src_kudago('msk', 'msk')),
         ('kudago spb', lambda: src_kudago('spb', 'spb')),
     ]
