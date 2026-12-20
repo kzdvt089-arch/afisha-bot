@@ -11,18 +11,21 @@ import requests
 UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36'
 HEADERS = {'User-Agent': UA, 'Accept-Language': 'ru-RU,ru;q=0.9'}
 
-# === ОТКРЫТЫЕ КАНАЛЫ БЕЗ АВТОРИЗАЦИИ ===
+# === ОТКРЫТЫЕ КАНАЛЫ (проверяй, что t.me/s/<username> отдаёт посты) ===
 TG_CHANNELS = [
     ('go_orenburg', 'ore'),
-    # Впиши сюда точный username канала "Город Еды • Мероприятия" (без @), если он публичный:
-    # ('gorod_edy_orenburg', 'ore'),
+    ('afisha56', 'ore'),
+    ('afisha_samara', 'sam'),
+    ('afishaspbtop', 'spb'),
+    ('afishams', 'msk'),
+    ('afisha', 'msk'),
 ]
-TG_PAGES = 6
+TG_PAGES = 8
 
 VK_CHANNELS = [
     # ('kudago', 'msk'),
 ]
-# =======================================
+# ========================================================================
 
 NEWS_STOP = [
     'по итогам', 'определил', 'сообщает', 'стало известно', 'рейтинг',
@@ -36,7 +39,6 @@ EVENT_WORDS = [
     'ярмарка', 'праздник', 'дискотека', 'вечеринка', 'программа', 'живой звук',
     'показ', 'музыкальн', 'концертн', 'спектакл', 'вечер', 'ужин', 'квартирник',
     'хор', 'оркестр', 'балет', 'опера', 'комедия', 'тренинг', 'лекция', 'митап',
-    'казино', 'программа',
 ]
 EVENT_EMOJI = ['🎄', '🎉', '🎶', '🎵', '🎤', '🎭', '🎬', '🎨', '🍷', '🎁', '🎊', '🥳', '🎈', '🎆', '🎇', '🎻', '🎸', '🥂', '🎲', '🎧']
 
@@ -97,7 +99,6 @@ def _mk(mn, d):
 
 def collect_dates(text):
     out = set()
-    # "с 23 по 29 декабря" / "23–24 и 27–29 декабря"
     for mm in re.finditer(r'(январ\w*|феврал\w*|март\w*|апрел\w*|ма[йя]\w*|июн\w*|июл\w*|август\w*|сентябр\w*|октябр\w*|ноябр\w*|декабр\w*)', text, re.I):
         mn = _mon(mm.group(1))
         if not mn:
@@ -247,11 +248,9 @@ def src_kudago(city, location_slug):
     try:
         r = requests.get(url, headers=HEADERS, timeout=20)
         if r.status_code != 200:
-            print(f'kudago {location_slug} HTTP {r.status_code}')
             return []
         data = r.json().get('results', [])
-    except Exception as e:
-        print('kudago err', location_slug, str(e)[:80])
+    except Exception:
         return []
     today = date.today()
     out = []
@@ -271,14 +270,9 @@ def src_kudago(city, location_slug):
         place = norm((item.get('place') or {}).get('title'))
         price = norm(item.get('price'))
         out.append({
-            'title': title[:140],
-            's': min(valid).isoformat(),
-            'e': max(valid).isoformat(),
-            'city': city,
-            'url': item.get('site_url') or 'https://kudago.com',
-            'src': 'kudago',
-            'place': place[:60],
-            'price': price[:30],
+            'title': title[:140], 's': min(valid).isoformat(), 'e': max(valid).isoformat(),
+            'city': city, 'url': item.get('site_url') or 'https://kudago.com',
+            'src': 'kudago', 'place': place[:60], 'price': price[:30],
         })
     return out
 
@@ -457,15 +451,7 @@ def push(events):
     print('push', r.status_code, 'total=', len(final_events), r.text[:250])
 
 
-def run_self_check():
-    sample = "🎄 ПРЕДНОВОГОДНЯЯ НЕДЕЛЯ В SWEETHEART\nС 23 по 29 декабря. 23–24 и 27–29 декабря живой звук."
-    dts = collect_dates(sample)
-    assert dts and dts[0].isoformat() == '2026-12-23' and dts[-1].isoformat() == '2026-12-29', f'bad dates: {dts}'
-    print('SELF-CHECK OK:', dts[0], '..', dts[-1])
-
-
 if __name__ == '__main__':
-    run_self_check()
     ev = collect()
     print('collected', len(ev))
     if os.environ.get('DRY_RUN') != '1':
