@@ -12,10 +12,34 @@ UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36'
 HEADERS = {'User-Agent': UA, 'Accept-Language': 'ru-RU,ru;q=0.9'}
 
 CITY_SLUGS = {
-    'msk': {'timepad': 'moscow', 'gorodov': 'moskva', 'afisha': 'msk', 'allevents': 'moskva', 'kudago': 'msk'},
-    'spb': {'timepad': 'saint-petersburg', 'gorodov': 'sankt-peterburg', 'afisha': 'spb', 'allevents': 'sankt-peterburg', 'kudago': 'spb'},
-    'sam': {'timepad': 'samara', 'gorodov': 'samara', 'afisha': 'samara', 'allevents': 'samara', 'kudago': None},
-    'ore': {'timepad': 'orenburg', 'gorodov': 'orenburg', 'afisha': 'orenburg', 'allevents': 'orenburg', 'kudago': None},
+    'msk': {
+        'timepad': 'moscow',
+        'gorodov': 'moskva',
+        'afisha': 'msk',
+        'allevents': 'moskva',
+        'kudago': 'msk',
+    },
+    'spb': {
+        'timepad': 'saint-petersburg',
+        'gorodov': 'sankt-peterburg',
+        'afisha': 'spb',
+        'allevents': 'sankt-peterburg',
+        'kudago': 'spb',
+    },
+    'sam': {
+        'timepad': 'samara',
+        'gorodov': 'samara',
+        'afisha': 'samara',
+        'allevents': 'samara',
+        'kudago': None,
+    },
+    'ore': {
+        'timepad': 'orenburg',
+        'gorodov': 'orenburg',
+        'afisha': 'orenburg',
+        'allevents': 'orenburg',
+        'kudago': None,
+    },
 }
 
 TG_AFISHA_CHANNELS = [
@@ -147,7 +171,10 @@ EVENT_WORDS_SOFT = EVENT_WORDS_STRICT + [
 EVENT_EMOJI_STRICT = ['🎶', '🎵', '🎤', '🎭', '🎬', '🎨', '🎻', '🎸', '🎧']
 EVENT_EMOJI_SOFT = EVENT_EMOJI_STRICT + ['🎉', '🍷', '🎊', '🥳', '🎈', '🎆', '🎇', '🥂', '🎲']
 
-MONTHS_RE = r'(?:январ\w*|феврал\w*|март\w*|апрел\w*|ма[йя]\w*|июн\w*|июл\w*|август\w*|сентябр\w*|октябр\w*|ноябр\w*|декабр\w*)'
+MONTHS_RE = (
+    r'(?:январ\w*|феврал\w*|март\w*|апрел\w*|ма[йя]\w*|июн\w*|'
+    r'июл\w*|август\w*|сентябр\w*|октябр\w*|ноябр\w*|декабр\w*)'
+)
 MON = {
     'янв': 1, 'фев': 2, 'мар': 3, 'апр': 4, 'мая': 5, 'май': 5,
     'июн': 6, 'июл': 7, 'авг': 8, 'сен': 9, 'окт': 10, 'ноя': 11, 'дек': 12,
@@ -235,12 +262,19 @@ def collect_dates(text):
 
 
 def _extract_place(text):
-    m = re.search(r'(?:·|\n)\s*(?:Театр|Музей|Выставочный комплекс|ДК|Клуб|Центр|Площадка|Дворец)[^·\n]{3,55}', text)
+    m = re.search(
+        r'(?:·|\n)\s*(?:Театр|Музей|Выставочный комплекс|ДК|Клуб|Центр|Площадка|Дворец)[^·\n]{3,55}',
+        text,
+    )
     if m:
         return norm(m.group(0).lstrip('·').strip())[:60]
     for w in lines(text):
         wl = w.lower()
-        if any(k in wl for k in ['адрес:', 'место:', 'ул.', 'пр.', 'пр-т', 'трц ', 'тц ', 'музей', 'театр', 'клуб ', 'бар ', 'ресторан', 'кафе ']):
+        markers = [
+            'адрес:', 'место:', 'ул.', 'пр.', 'пр-т', 'трц ', 'тц ',
+            'музей', 'театр', 'клуб ', 'бар ', 'ресторан', 'кафе ',
+        ]
+        if any(k in wl for k in markers):
             return re.sub(r'^[📍\s]+', '', w)[:60]
     return ''
 
@@ -250,7 +284,9 @@ def _extract_price(text):
     if 'вход свободный' in tl or 'бесплатно' in tl:
         return 'Бесплатно'
     m = re.search(r'(?:от\s*)?\d[\d\s]{1,6}\s*(?:₽|руб\.?|р\.)', tl)
-    return norm(m.group(0))[:30] if m else ''
+    if m:
+        return norm(m.group(0))[:30]
+    return ''
 
 
 def clean_event_title(raw_title, place=''):
@@ -260,8 +296,16 @@ def clean_event_title(raw_title, place=''):
     t = re.sub(r'(?i)(?:от\s*)?\d[\d\s]{0,5}\s*(?:₽|руб\.?|р\.)', ' ', t)
     t = re.sub(r'(?i)верн[её]м\s+\d+\s*%', ' ', t)
     t = re.sub(r'(?i)\b\d{1,2}\+', ' ', t)
-    t = re.sub(r'(?i)^(?:спектакли|выставки|мюзиклы|концерты|кино|шоу|детям|стендап|экскурсии|фестивали)\s*[·•|—-]\s*', '', t)
-    t = re.sub(rf'(?i)\b\d{{1,2}}\s+{MONTHS_RE}(?:\s+\d{{4}})?\s*[–—-]\s*\d{{1,2}}\s+{MONTHS_RE}(?:\s+\d{{4}})?', ' ', t)
+    cat_re = (
+        r'(?i)^(?:спектакли|выставки|мюзиклы|концерты|кино|шоу|'
+        r'детям|стендап|экскурсии|фестивали)\s*[·•|—-]\s*'
+    )
+    t = re.sub(cat_re, '', t)
+    range_re = (
+        rf'(?i)\b\d{{1,2}}\s+{MONTHS_RE}(?:\s+\d{{4}})?\s*[–—-]\s*'
+        rf'\d{{1,2}}\s+{MONTHS_RE}(?:\s+\d{{4}})?'
+    )
+    t = re.sub(range_re, ' ', t)
     if '·' in t:
         parts = [norm(x) for x in t.split('·') if norm(x)]
         if parts:
@@ -279,7 +323,8 @@ def _bad_title(t):
     tl = t.lower().strip()
     if tl in UI_JUNK_TITLES:
         return True
-    if any(p in tl for p in ['кешбэк', 'кэшбэк', 'бонусами', 'размеру скидки', 'пушкинская карта']):
+    bad_parts = ['кешбэк', 'кэшбэк', 'бонусами', 'размеру скидки', 'пушкинская карта']
+    if any(p in tl for p in bad_parts):
         return True
     if t.startswith('#') or t.startswith('@') or t.startswith('http'):
         return True
@@ -312,8 +357,14 @@ def extract_event_from_text(raw_text, city, url, src, strict=False):
     if _bad_title(title):
         return None
     return {
-        'title': title, 's': dts[0].isoformat(), 'e': dts[-1].isoformat(),
-        'city': city, 'url': url, 'src': src, 'place': place, 'price': _extract_price(raw_text),
+        'title': title,
+        's': dts[0].isoformat(),
+        'e': dts[-1].isoformat(),
+        'city': city,
+        'url': url,
+        'src': src,
+        'place': place,
+        'price': _extract_price(raw_text),
     }
 
 
@@ -340,8 +391,14 @@ def _scrape_links_page(base_url, city, src):
             continue
         seen.add(k)
         ev.append({
-            'title': txt, 's': dts[0].isoformat(), 'e': dts[-1].isoformat(),
-            'city': city, 'url': href, 'src': src, 'place': place, 'price': price,
+            'title': txt,
+            's': dts[0].isoformat(),
+            'e': dts[-1].isoformat(),
+            'city': city,
+            'url': href,
+            'src': src,
+            'place': place,
+            'price': price,
         })
     return ev
 
@@ -363,8 +420,14 @@ def src_ict2go():
         if _bad_title(title):
             continue
         ev.append({
-            'title': title, 's': dts[0].isoformat(), 'e': dts[-1].isoformat(),
-            'city': 'msk', 'url': base, 'src': 'ict2go', 'place': '', 'price': '',
+            'title': title,
+            's': dts[0].isoformat(),
+            'e': dts[-1].isoformat(),
+            'city': 'msk',
+            'url': base,
+            'src': 'ict2go',
+            'place': '',
+            'price': '',
         })
     return ev
 
@@ -386,15 +449,25 @@ def src_allevents(city, slug):
         if _bad_title(title):
             continue
         ev.append({
-            'title': title, 's': dts[0].isoformat(), 'e': dts[-1].isoformat(),
-            'city': city, 'url': 'https://all-events.ru/events/', 'src': 'all-events', 'place': '', 'price': '',
+            'title': title,
+            's': dts[0].isoformat(),
+            'e': dts[-1].isoformat(),
+            'city': city,
+            'url': 'https://all-events.ru/events/',
+            'src': 'all-events',
+            'place': '',
+            'price': '',
         })
     return ev
 
 
 def src_kudago(city, location_slug):
     since = int(time.time()) - 86400
-    url = f'https://kudago.com/public-api/v1.4/events/?location={location_slug}&actual_since={since}&page_size=100&fields=title,site_url,dates,place,price'
+    url = (
+        f'https://kudago.com/public-api/v1.4/events/'
+        f'?location={location_slug}&actual_since={since}'
+        f'&page_size=100&fields=title,site_url,dates,place,price'
+    )
     try:
         r = requests.get(url, headers=HEADERS, timeout=20)
         if r.status_code != 200:
@@ -408,20 +481,225 @@ def src_kudago(city, location_slug):
         title = clean_event_title(item.get('title'))
         if _bad_title(title):
             continue
-        valid = [date.fromtimestamp(d['start']) for d in (item.get('dates') or []) if d.get('start') and date.fromtimestamp(d['start']) >= today - timedelta(days=1)]
+        valid = []
+        for d in (item.get('dates') or []):
+            ts = d.get('start')
+            if ts and date.fromtimestamp(ts) >= today - timedelta(days=1):
+                valid.append(date.fromtimestamp(ts))
         if not valid:
             continue
+        place_title = norm((item.get('place') or {}).get('title'))[:60]
+        price_val = norm(item.get('price'))[:30]
         out.append({
-            'title': title, 's': min(valid).isoformat(), 'e': max(valid).isoformat(),
-            'city': city, 'url': item.get('site_url') or 'https://kudago.com',
-            'src': 'kudago', 'place': norm((item.get('place') or {}).get('title'))[:60], 'price': norm(item.get('price'))[:30],
+            'title': title,
+            's': min(valid).isoformat(),
+            'e': max(valid).isoformat(),
+            'city': city,
+            'url': item.get('site_url') or 'https://kudago.com',
+            'src': 'kudago',
+            'place': place_title,
+            'price': price_val,
         })
     return out
 
 
 def _post_text(b):
-    m = re.search(r'(?is)class="tgme_widget_message_text[^"]*"[^>]*>([\s\S]*?)<div class="tgme_widget_message_footer', b)
+    m = re.search(
+        r'(?is)class="tgme_widget_message_text[^"]*"[^>]*>([\s\S]*?)<div class="tgme_widget_message_footer',
+        b,
+    )
     if m:
         return m.group(1)
     m = re.search(r'(?is)class="tgme_widget_message_text[^"]*"[^>]*>([\s\S]*?)</div>', b)
-    return m.group(1) if m else
+    if m:
+        return m.group(1)
+    return ''
+
+
+def _pid(b):
+    m = re.search(r'(?is)class="tgme_widget_message_date"[^>]*href="[^"]*/(\d+)"', b)
+    return int(m.group(1)) if m else 0
+
+
+def src_tg_channel(username, city, strict=False):
+    all_blocks, seen = [], set()
+    url = 'https://t.me/s/' + username
+    for _ in range(TG_PAGES):
+        raw = get(url)
+        if not raw or 'tgme_widget_message' not in raw:
+            break
+        blocks = re.split(r'(?i)<div class="tgme_widget_message_wrap', raw)[1:]
+        if not blocks:
+            break
+        ids = []
+        for b in blocks:
+            pid = _pid(b)
+            if pid and pid not in seen:
+                seen.add(pid)
+                all_blocks.append(b)
+                ids.append(pid)
+        if not ids:
+            break
+        url = f'https://t.me/s/{username}?before={min(ids)}'
+    ev = []
+    for b in all_blocks:
+        text = _post_text(b)
+        if not text:
+            continue
+        ml = re.search(r'(?is)class="tgme_widget_message_date"[^>]*href="([^"]+)"', b)
+        post = html.unescape(ml.group(1)) if ml else 'https://t.me/' + username
+        item = extract_event_from_text(text, city, post, 'TG:' + username, strict=strict)
+        if item:
+            ev.append(item)
+    return ev
+
+
+def _fetch_vk_html(slug):
+    for url in (f'https://m.vk.com/{slug}', f'https://vk.com/{slug}'):
+        try:
+            r = requests.get(url, headers=HEADERS, timeout=25, allow_redirects=True)
+            txt = r.text or ''
+            low = txt.lower()
+            if r.status_code >= 400 or not txt:
+                continue
+            if 'captcha' in low or ('вход в вконтакте' in low and 'wall_item' not in low):
+                print(f'  VK {slug}: blocked/auth ({r.status_code})')
+                continue
+            return txt, str(r.url)
+        except Exception as e:
+            print(f'  VK {slug}: err {str(e)[:60]}')
+    return '', f'https://vk.com/{slug}'
+
+
+def src_vk_channel(slug, city):
+    raw, final_url = _fetch_vk_html(slug)
+    if not raw:
+        return []
+    blocks = re.split(r'(?i)<div[^>]+class="[^"]*(?:wall_item|wi_body|pi_text)[^"]*"', raw)[1:]
+    if not blocks:
+        blocks = re.findall(r'(?is)<div[^>]*class="[^"]*post[^"]*"[^>]*>[\s\S]{80,4000}?</div>', raw)
+    ev = []
+    for b in blocks[:50]:
+        text = untag(b)
+        if len(text) < 25:
+            continue
+        item = extract_event_from_text(text, city, final_url, 'VK:' + slug, strict=True)
+        if item:
+            ev.append(item)
+    return ev
+
+
+def collect():
+    ev = []
+    tasks = [('ict2go', src_ict2go)]
+    for name, url, city in WEB_SOURCES:
+        tasks.append((name, lambda u=url, c=city, s=name: _scrape_links_page(u, c, s)))
+    for city, slugs in CITY_SLUGS.items():
+        tasks.append((f'all-events {city}', lambda c=city, s=slugs['allevents']: src_allevents(c, s)))
+        tasks.append((
+            f'gorodzovet {city}',
+            lambda c=city, s=slugs['gorodov']: _scrape_links_page(
+                f'https://gorodzovet.ru/{s}/weekend/', c, 'gorodzovet'
+            ),
+        ))
+        tasks.append((
+            f'afisha.ru {city}',
+            lambda c=city, s=slugs['afisha']: _scrape_links_page(
+                f'https://www.afisha.ru/{s}/events/na-vyhodnye/', c, 'afisha.ru'
+            ),
+        ))
+        tasks.append((
+            f'timepad {city}',
+            lambda c=city, s=slugs['timepad']: _scrape_links_page(
+                f'https://afisha.timepad.ru/{s}/events', c, 'timepad'
+            ),
+        ))
+        tasks.append((
+            f'afisha-gorodov {city}',
+            lambda c=city, s=slugs['gorodov']: _scrape_links_page(
+                f'https://afisha-gorodov.ru/{s}/', c, 'afisha-gorodov'
+            ),
+        ))
+        if slugs['kudago']:
+            tasks.append((f'kudago {city}', lambda c=city, s=slugs['kudago']: src_kudago(c, s)))
+
+    for name, fn in tasks:
+        before = len(ev)
+        ev += fn()
+        print(name, '->', len(ev) - before)
+    for username, city in TG_AFISHA_CHANNELS:
+        before = len(ev)
+        ev += src_tg_channel(username, city, strict=False)
+        print('TG-AFISHA', username, '->', len(ev) - before)
+    for username, city in TG_NEWS_CHANNELS:
+        before = len(ev)
+        ev += src_tg_channel(username, city, strict=True)
+        print('TG-NEWS', username, '->', len(ev) - before)
+    for slug, city in VK_CHANNELS:
+        before = len(ev)
+        ev += src_vk_channel(slug, city)
+        print('VK', slug, '->', len(ev) - before)
+
+    by_city = {}
+    for e in ev:
+        by_city[e['city']] = by_city.get(e['city'], 0) + 1
+    print('BY_CITY:', by_city)
+    return ev
+
+
+def fetch_kv_json(acc, ns, tok, key):
+    url = f'https://api.cloudflare.com/client/v4/accounts/{acc}/storage/kv/namespaces/{ns}/values/{key}'
+    try:
+        r = requests.get(url, headers={'Authorization': f'Bearer {tok}'}, timeout=30)
+        if r.status_code == 200:
+            data = r.json()
+            return data if isinstance(data, list) else []
+    except Exception as e:
+        print(f'GET KV {key} error:', str(e)[:120])
+    return []
+
+
+def merge_events(existing, scraped, blacklist):
+    blocked = {re.sub(r'\s+', ' ', str(x).lower()).strip()[:60] for x in blacklist if x}
+    manual = [e for e in existing if e.get('src') == 'вручную']
+    merged = list(manual)
+    seen = set()
+    for e in manual:
+        t_man = re.sub(r'\s+', ' ', (e.get('title') or '').lower()).strip()[:60]
+        seen.add((e.get('city') or '', e.get('s') or '', t_man))
+    for e in scraped:
+        t_norm = re.sub(r'\s+', ' ', (e.get('title') or '').lower()).strip()[:60]
+        if t_norm in blocked or _bad_title(t_norm):
+            continue
+        k = (e.get('city') or '', e.get('s') or '', t_norm)
+        if k not in seen:
+            seen.add(k)
+            merged.append(e)
+    return merged
+
+
+def push(events):
+    acc = os.environ.get('CF_ACCOUNT_ID', '').strip()
+    ns = os.environ.get('CF_NAMESPACE_ID', '').strip()
+    tok = os.environ.get('CF_KV_TOKEN', '').strip()
+    if not acc or not ns or not tok:
+        print('ERROR: missing secrets')
+        return
+    existing = fetch_kv_json(acc, ns, tok, 'events')
+    blacklist = fetch_kv_json(acc, ns, tok, 'blacklist')
+    final_events = merge_events(existing, events, blacklist)
+    url = f'https://api.cloudflare.com/client/v4/accounts/{acc}/storage/kv/namespaces/{ns}/values/events'
+    r = requests.put(
+        url,
+        headers={'Authorization': f'Bearer {tok}', 'Content-Type': 'application/json'},
+        data=json.dumps(final_events, ensure_ascii=False).encode('utf-8'),
+        timeout=30,
+    )
+    print('push', r.status_code, 'total=', len(final_events), r.text[:250])
+
+
+if __name__ == '__main__':
+    ev = collect()
+    print('collected', len(ev))
+    if os.environ.get('DRY_RUN') != '1':
+        push(ev)
