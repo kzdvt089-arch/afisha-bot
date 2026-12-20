@@ -24,6 +24,8 @@ TG_AFISHA_CHANNELS = [
     ('afishaspbtop', 'spb'),
     ('afishams', 'msk'),
     ('afisha', 'msk'),
+    ('kudago', 'msk'),
+    ('moscowach', 'msk'),
 ]
 
 # === НОВОСТНЫЕ TG-КАНАЛЫ (строгий фильтр событий) ===
@@ -34,7 +36,7 @@ TG_NEWS_CHANNELS = [
     ('press_sluzhba56', 'ore'),
 ]
 
-TG_PAGES = 8
+TG_PAGES = 12
 
 VK_CHANNELS = [
     ('foodcity_orenburg', 'ore'),
@@ -61,16 +63,21 @@ NEWS_STOP = [
     'итоги', 'подвели', 'назвали', 'выбрал', 'выбрала', 'выбрали',
     'затронет', 'запланированы рейсы', 'дтп', 'пожар', 'пропал человек',
     'погиб', 'задержали', 'полиция', 'прокуратура', 'суд вынес',
-    # погода и ЧС
     'похолодан', 'потеплен', 'мороз', 'синоптик', 'прогноз погоды',
     'снегопад', 'гололед', 'гололёд', 'метель', 'штормовое', 'ветер до',
     'температура воздуха', 'осадки', 'гидромет', 'мчс предупреждает',
     'надвигается',
-    # реклама и бытовой мусор
     'подарки', 'нашли подарки', 'реклама', 'erid', 'скидка', 'акция в',
     'промокод', 'розыгрыш', 'подписывайтесь', 'рассрочка', 'ипотека',
     'вакансии', 'требуется', 'курс валют',
 ]
+
+UI_JUNK_TITLES = {
+    'пушкинская карта', 'кешбэк до 15%', 'кэшбэк до 15%', 'оплата бонусами',
+    'все мероприятия', 'места в городе', 'по размеру скидки', 'выгода',
+    'войти', 'ии-ассистент', 'афиша', 'кино', 'концерты', 'выставки',
+    'театры', 'подписка', 'ещё мероприятия', 'еще мероприятия',
+}
 
 EVENT_WORDS_STRICT = [
     'фестиваль', 'концерт', 'выставка', 'спектакль', 'мастер-класс',
@@ -146,7 +153,6 @@ def _mk(mn, d):
 
 
 def collect_dates(text):
-    # Убираем время вида 19:00–23:00 и номера № 9, чтобы не путать с датами
     cleaned = re.sub(r'\b\d{1,2}:\d{2}(?:\s*[–—\-]\s*\d{1,2}:\d{2})?\b', ' ', text)
     cleaned = re.sub(r'№\s*\d+', ' ', cleaned)
 
@@ -198,13 +204,18 @@ def _city(t):
 def _bad_title(t):
     if not t or len(t) < 6:
         return True
+    tl = t.lower().strip()
+    if tl in UI_JUNK_TITLES:
+        return True
+    if any(p in tl for p in ['кешбэк', 'кэшбэк', 'бонусами', 'размеру скидки', 'пушкинская карта']):
+        return True
     if t.startswith('#') or t.startswith('@') or t.startswith('http'):
         return True
     if re.match(r'^\d{2}\.\d{2}\.\d{2,4}', t):
         return True
     if re.fullmatch(r'[\W\d]+', t):
         return True
-    if t.lower() in ('реклама', 'подробнее', 'еще мероприятия', 'читать далее'):
+    if tl in ('реклама', 'подробнее', 'еще мероприятия', 'читать далее'):
         return True
     return False
 
@@ -350,15 +361,14 @@ def src_gorodzovet(city, slug):
     if not raw:
         return []
     ev = []
-    today = date.today()
-    off = (6 - today.weekday() + 7) % 7
-    sat = today + timedelta(days=off)
     for m in re.finditer(r'(?is)<a[^>]+href="([^"]*/event/[^"]+)"[^>]*>([\s\S]*?)</a>', raw):
         href = urljoin(base, html.unescape(m.group(1)))
         txt = norm(untag(m.group(2)))
         if _bad_title(txt):
             continue
-        dts = collect_dates(txt) or [sat, sat + timedelta(days=1)]
+        dts = collect_dates(txt)
+        if not dts:
+            continue
         ev.append({
             'title': txt[:140], 's': dts[0].isoformat(), 'e': dts[-1].isoformat(),
             'city': city, 'url': href, 'src': 'gorodzovet', 'place': '', 'price': '',
@@ -371,19 +381,18 @@ def src_afisha_ru(city, slug):
     raw = get(base)
     if not raw:
         return []
+    if 'ничего не найдено' in raw.lower():
+        return []
     ev = []
-    today = date.today()
-    off = (5 - today.weekday()) % 7
-    sat = today + timedelta(days=off)
-    sun = sat + timedelta(days=1)
-    for m in re.finditer(r'(?is)<a[^>]+href="(/' + re.escape(slug) + r'/[^"]+)"[^>]*>([\s\S]*?)</a>', raw):
+    # Берём только карточки со ссылками на конкретные события/места, без фильтров и промо
+    for m in re.finditer(r'(?is)<a[^>]+href="(/' + re.escape(slug) + r'/(?:concert|theatre|cinema|exhibition|event|events|show)/[^"]+)"[^>]*>([\s\S]*?)</a>', raw):
         href = urljoin(base, html.unescape(m.group(1)))
         txt = norm(untag(m.group(2)))
         if _bad_title(txt) or len(txt) < 10:
             continue
-        if any(skip in txt.lower() for skip in ['афиша', 'кино', 'концерты', 'выставки', 'театры', 'войти', 'подписка']):
+        dts = collect_dates(txt)
+        if not dts:
             continue
-        dts = collect_dates(txt) or [sat, sun]
         ev.append({
             'title': txt[:140], 's': dts[0].isoformat(), 'e': dts[-1].isoformat(),
             'city': city, 'url': href, 'src': 'afisha.ru', 'place': '', 'price': '',
@@ -395,7 +404,7 @@ def src_kudago(city, location_slug):
     since = int(time.time()) - 86400
     url = (
         f'https://kudago.com/public-api/v1.4/events/'
-        f'?location={location_slug}&actual_since={since}&page_size=50&fields=title,site_url,dates,place,price'
+        f'?location={location_slug}&actual_since={since}&page_size=100&fields=title,site_url,dates,place,price'
     )
     try:
         r = requests.get(url, headers=HEADERS, timeout=20)
@@ -529,7 +538,9 @@ def collect():
         ('all-events sam', lambda: src_allevents('sam', 'samara')),
         ('all-events ore', lambda: src_allevents('ore', 'orenburg')),
         ('gorodzovet ore', lambda: src_gorodzovet('ore', 'orenburg')),
+        ('gorodzovet msk', lambda: src_gorodzovet('msk', 'moskva')),
         ('afisha.ru ore', lambda: src_afisha_ru('ore', 'orenburg')),
+        ('afisha.ru msk', lambda: src_afisha_ru('msk', 'msk')),
         ('kudago msk', lambda: src_kudago('msk', 'msk')),
         ('kudago spb', lambda: src_kudago('spb', 'spb')),
     ]
@@ -583,7 +594,7 @@ def merge_events(existing, scraped, blacklist):
         seen.add(key_of(e))
     for e in scraped:
         t_norm = re.sub(r'\s+', ' ', (e.get('title') or '').lower()).strip()[:60]
-        if t_norm in blocked:
+        if t_norm in blocked or t_norm in UI_JUNK_TITLES:
             continue
         k = (e.get('city') or '', e.get('s') or '', t_norm)
         if k not in seen:
