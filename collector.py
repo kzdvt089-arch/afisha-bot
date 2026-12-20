@@ -44,10 +44,6 @@ CITY_SLUGS = {
 
 TG_AFISHA_CHANNELS = [
     ('look_at_stars', 'ore'),
-    ('orenburg', 'ore'),
-    ('orenburg_media', 'ore'),
-    ('orenburg_smi', 'ore'),
-    ('press_sluzhba56', 'ore'),
     ('RobinOren', 'ore'),
     ('foodcity56', 'ore'),
     ('setkaGO', 'ore'),
@@ -144,6 +140,8 @@ NEWS_STOP = [
     'надвигается', 'подарки', 'нашли подарки', 'реклама', 'erid',
     'промокод', 'розыгрыш', 'подписывайтесь', 'рассрочка', 'ипотека',
     'вакансии', 'требуется', 'курс валют',
+    'штраф', 'налогов', 'инспектор', 'свидетельск', 'фнс',
+    'заплатить', 'взыскан', 'неявк', 'госпошлин', 'тариф', 'закон вступит',
 ]
 
 UI_JUNK_TITLES = {
@@ -222,50 +220,93 @@ def _mon(w):
     return None
 
 
-def _mk(mn, d):
+def _mk(mn, d, year_hint=None):
     now = date.today()
+    yr = year_hint or now.year
     try:
-        dt = date(now.year, mn, d)
+        dt = date(yr, mn, d)
     except ValueError:
         return None
-    if dt < now - timedelta(days=30):
+    if not year_hint and dt < now - timedelta(days=30):
         try:
-            dt = date(now.year + 1, mn, d)
+            dt = date(yr + 1, mn, d)
         except ValueError:
             return None
     return dt
 
 
-def collect_dates(text):
+def extract_date_span(text):
     cleaned = re.sub(r'\b\d{1,2}:\d{2}(?:\s*[–—\-]\s*\d{1,2}:\d{2})?\b', ' ', text)
     cleaned = re.sub(r'№\s*\d+', ' ', cleaned)
-    out = set()
+
+    # 1. Явные диапазоны вида "с 23 декабря 2026 по 10 апреля 2027" или "23 декабря — 3 апреля"
+    span_re = re.compile(
+        rf'(?i)\b(?:с\s*)?(\d{{1,2}})\s+({MONTHS_RE})(?:\s+(\d{{4}}))?\s*'
+        rf'(?:[–—-]|по)\s*(\d{{1,2}})\s+({MONTHS_RE})(?:\s+(\d{{4}}))?'
+    )
+    for m in span_re.finditer(cleaned):
+        d1, m1, y1 = int(m.group(1)), _mon(m.group(2)), int(m.group(3)) if m.group(3) else None
+        d2, m2, y2 = int(m.group(4)), _mon(m.group(5)), int(m.group(6)) if m.group(6) else None
+        if not (m1 and m2):
+            continue
+        start = _mk(m1, d1, y1)
+        end = _mk(m2, d2, y2 or (start.year + 1 if start and m2 < m1 else (start.year if start else None)))
+        if start and end and end >= start and (end - start).days <= 180:
+            return start, end
+
+    # 2. Диапазоны в одном месяце: "с 10 по 20 декабря" или "10–20.12"
+    same_mon_re = re.compile(
+        rf'(?i)\b(?:с\s*)?(\d{{1,2}})\s*(?:[–—-]|по)\s*(\d{{1,2}})\s+({MONTHS_RE})(?:\s+(\d{{4}}))?'
+    )
+    for m in same_mon_re.finditer(cleaned):
+        d1, d2 = int(m.group(1)), int(m.group(2))
+        mn = _mon(m.group(3))
+        yr = int(m.group(4)) if m.group(4) else None
+        if mn and d2 >= d1:
+            start = _mk(mn, d1, yr)
+            end = _mk(mn, d2, yr or (start.year if start else None))
+            if start and end and (end - start).days <= 60:
+                return start, end
+
+    # 3. Одиночные даты (без склеивания случайных чисел в период)
+    singles = []
     for mm in re.finditer(MONTHS_RE, cleaned, re.I):
         mn = _mon(mm.group(0))
         if not mn:
             continue
-        window = cleaned[max(0, mm.start() - 140):mm.start()]
-        for dm in re.finditer(r'(?:с\s*)?(\d{1,2})(?:\s*(?:[–—\-]|по)\s*(\d{1,2}))?', window, re.I):
-            a = int(dm.group(1))
-            b = dm.group(2)
-            if not (1 <= a <= 31):
-                continue
-            if b and 1 <= int(b) <= 31 and int(b) >= a:
-                for d in range(a, int(b) + 1):
-                    dt = _mk(mn, d)
-                    if dt:
-                        out.add(dt)
-            else:
-                dt = _mk(mn, a)
+        window = cleaned[max(0, mm.start() - 35):mm.start()]
+        dm = re.search(r'(?:с\s*|в\s*|до\s*)?(\d{1,2})\s*$', window, re.I)
+        if dm:
+            day_num = int(dm.group(1))
+            if 1 <= day_num <= 31:
+                ym = re.search(r'^\s*(\d{4})', cleaned[mm.end():mm.end() + 8])
+                dt = _mk(mn, day_num, int(ym.group(1)) if ym else None)
                 if dt:
-                    out.add(dt)
+                    singles.append(dt)
+
     for dm in re.finditer(r'\b(\d{1,2})\.(\d{1,2})(?:\.(\d{2,4}))?\b', cleaned):
         d, mn = int(dm.group(1)), int(dm.group(2))
+        yr = int(dm.group(3)) if dm.group(3) else None
+        if yr and yr < 100:
+            yr += 2000
         if 1 <= d <= 31 and 1 <= mn <= 12:
-            dt = _mk(mn, d)
+            dt = _mk(mn, d, yr)
             if dt:
-                out.add(dt)
-    return sorted(out)
+                singles.append(dt)
+
+    if not singles:
+        return None
+    today = date.today()
+    future = sorted(d for d in singles if d >= today - timedelta(days=1))
+    chosen = future[0] if future else sorted(singles)[-1]
+    return chosen, chosen
+
+
+def collect_dates(text):
+    span = extract_date_span(text)
+    if not span:
+        return []
+    return [span[0]] if span[0] == span[1] else [span[0], span[1]]
 
 
 def _extract_place(text):
@@ -380,25 +421,30 @@ def extract_event_from_text(raw_text, city, url, src, strict=False):
         return None
     words = EVENT_WORDS_STRICT if strict else EVENT_WORDS_SOFT
     emojis = EVENT_EMOJI_STRICT if strict else EVENT_EMOJI_SOFT
-    if not (any(w in low for w in words) or any(e in raw_text for e in emojis)):
+    has_word = any(re.search(rf'\b{re.escape(w)}', low) for w in words)
+    has_emoji = any(e in raw_text for e in emojis)
+    if not (has_word or has_emoji):
         return None
-    dts = collect_dates(raw_text)
-    if not dts or len(dts) > 14 or (dts[-1] - dts[0]).days > 21:
+    span = extract_date_span(raw_text)
+    if not span:
+        return None
+    start_dt, end_dt = span
+    if end_dt < date.today() - timedelta(days=1):
         return None
     ls = lines(raw_text)
     place = _extract_place(raw_text)
     title = ''
     for w in ls:
         cand = clean_event_title(w, place, src=src)
-        if not _bad_title(cand) and not collect_dates(cand):
+        if not _bad_title(cand) and not extract_date_span(cand):
             title = cand
             break
     if _bad_title(title):
         return None
     return {
         'title': title,
-        's': dts[0].isoformat(),
-        'e': dts[-1].isoformat(),
+        's': start_dt.isoformat(),
+        'e': end_dt.isoformat(),
         'city': city,
         'url': url,
         'src': src,
@@ -428,19 +474,22 @@ def _scrape_links_page(base_url, city, src):
         txt = clean_event_title(raw_txt, place, src=src)
         if _bad_title(txt):
             continue
-        dts = collect_dates(raw_txt)
-        if not dts:
+        span = extract_date_span(raw_txt)
+        if not span:
+            continue
+        start_dt, end_dt = span
+        if end_dt < date.today() - timedelta(days=1):
             continue
         if src == 'bilet.mos.ru' and parsed.netloc.lower() == base_host and parsed.path in ('', '/'):
             continue
-        k = (href, dts[0].isoformat())
+        k = (href, start_dt.isoformat())
         if k in seen:
             continue
         seen.add(k)
         ev.append({
             'title': txt,
-            's': dts[0].isoformat(),
-            'e': dts[-1].isoformat(),
+            's': start_dt.isoformat(),
+            'e': end_dt.isoformat(),
             'city': city,
             'url': href,
             'src': src,
@@ -460,16 +509,19 @@ def src_ict2go():
     for i, x in enumerate(L):
         if not re.findall(r'\d{2}\.\d{2}\.\d{2,4}', x) or len(x) > 60:
             continue
-        dts = collect_dates(x)
-        if not dts:
+        span = extract_date_span(x)
+        if not span:
+            continue
+        start_dt, end_dt = span
+        if end_dt < date.today() - timedelta(days=1):
             continue
         title = clean_event_title(L[i + 1], src='ict2go') if i + 1 < len(L) else ''
         if _bad_title(title):
             continue
         ev.append({
             'title': title,
-            's': dts[0].isoformat(),
-            'e': dts[-1].isoformat(),
+            's': start_dt.isoformat(),
+            'e': end_dt.isoformat(),
             'city': 'msk',
             'url': base,
             'src': 'ict2go',
@@ -489,16 +541,19 @@ def src_allevents(city, slug):
     for i, x in enumerate(L):
         if not re.findall(r'\d{2}\.\d{2}\.\d{2,4}', x) or len(x) > 60:
             continue
-        dts = collect_dates(x)
-        if not dts:
+        span = extract_date_span(x)
+        if not span:
+            continue
+        start_dt, end_dt = span
+        if end_dt < date.today() - timedelta(days=1):
             continue
         title = clean_event_title(L[i - 1], src='all-events') if i else ''
         if _bad_title(title):
             continue
         ev.append({
             'title': title,
-            's': dts[0].isoformat(),
-            'e': dts[-1].isoformat(),
+            's': start_dt.isoformat(),
+            'e': end_dt.isoformat(),
             'city': city,
             'url': 'https://all-events.ru/events/',
             'src': 'all-events',
