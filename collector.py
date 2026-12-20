@@ -4,7 +4,7 @@ import os
 import re
 import time
 from datetime import date, timedelta
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 import requests
 
@@ -152,6 +152,7 @@ UI_JUNK_TITLES = {
     'войти', 'ии-ассистент', 'афиша', 'кино', 'концерты', 'выставки',
     'театры', 'мюзиклы', 'спектакли', 'шоу', 'детям', 'стендап',
     'экскурсии', 'фестивали', 'подписка', 'ещё мероприятия', 'еще мероприятия',
+    'купить билет', 'подробнее', 'афиша событий', 'календарь событий',
 }
 
 EVENT_WORDS_STRICT = [
@@ -181,6 +182,10 @@ MON = {
     'июн': 6, 'июл': 7, 'авг': 8, 'сен': 9, 'окт': 10, 'ноя': 11, 'дек': 12,
 }
 
+JUNK_PATH_RE = re.compile(
+    r'(?i)/(?:login|auth|signin|signup|privacy|policy|terms|about|contacts|faq|search|cart|basket|promo|bonus|map)\b'
+)
+
 
 def get(url, timeout=25):
     try:
@@ -195,11 +200,12 @@ def get(url, timeout=25):
 
 
 def norm(s):
-    return re.sub(r'\s+', ' ', s or '').strip()
+    s = re.sub(r'[\u00a0\u2009\u202f\u200b]', ' ', s or '')
+    return re.sub(r'\s+', ' ', s).strip()
 
 
 def untag(h):
-    h = re.sub(r'(?is)<(script|style).*?</\1>', ' ', h)
+    h = re.sub(r'(?is)<(script|style|noscript|svg).*?</\1>', ' ', h)
     h = re.sub(r'(?i)<br\s*/?>', '\n', h)
     return html.unescape(re.sub(r'(?s)<[^>]+>', '\n', h))
 
@@ -290,13 +296,26 @@ def _extract_price(text):
     return ''
 
 
-def clean_event_title(raw_title, place=''):
+def _dedupe_adjacent_phrase(t):
+    parts = t.split()
+    if len(parts) >= 4:
+        half = len(parts) // 2
+        if parts[:half] == parts[half:half * 2]:
+            return ' '.join(parts[:half])
+    return t
+
+
+def clean_event_title(raw_title, place='', src=''):
     t = norm(raw_title)
     if not t:
         return ''
-    # Убираем цены с валютой и «голые» суммы в начале перед датами/акциями (например "1 700 до 31 декабря")
     t = re.sub(r'(?i)(?:от\s*)?\d[\d\s]{0,5}\s*(?:₽|руб\.?|р\.)', ' ', t)
-    t = re.sub(rf'(?i)^\d[\d\s]{{2,6}}\s+(?:до|от|с)\s+\d{{1,2}}\s+{MONTHS_RE}(?:\s+\d{{4}})?', ' ', t)
+    t = re.sub(
+        rf'(?i)^\d[\d\s]{{1,6}}\s+(?:(?:до|от|с)\s+)?\d{{1,2}}\s+{MONTHS_RE}'
+        rf'(?:\s+\d{{4}})?(?:\s+(?:и|[–—\-])\s+\d{{1,2}}\s+{MONTHS_RE}(?:\s+\d{{4}})?)?',
+        ' ',
+        t,
+    )
     t = re.sub(r'(?i)верн[её]м\s+\d+\s*%', ' ', t)
     t = re.sub(r'(?i)\s*со\s+скидкой\s+\d+\s*%', ' ', t)
     t = re.sub(r'(?i)\s*\((?:пн|вт|ср|чт|пт|сб|вс)\)', ' ', t)
@@ -313,10 +332,12 @@ def clean_event_title(raw_title, place=''):
         rf'\d{{1,2}}\s+{MONTHS_RE}(?:\s+\d{{4}})?'
     )
     t = re.sub(range_re, ' ', t)
-    # Схлопываем дублирующиеся куски вида "Музей «Рекордиум» Музей «Рекордиум»"
-    dup = re.match(r'^(.{12,60}?)\s+\1', t)
-    if dup:
-        t = dup.group(1)
+
+    if src == 'gorbilet':
+        quotes = re.findall(r'«([^»]{4,90})»', t)
+        if quotes:
+            t = '«' + quotes[-1] + '»'
+
     if '·' in t:
         parts = [norm(x) for x in t.split('·') if norm(x)]
         if parts:
@@ -325,7 +346,8 @@ def clean_event_title(raw_title, place=''):
         t = t[:-len(place)].strip(' ·—-')
     t = re.sub(r'\s*\([^)]*$', '', t)
     t = re.sub(r'^[\s·•|—-]+|[\s·•|—-]+$', '', t)
-    return norm(t)[:140]
+    t = _dedupe_adjacent_phrase(norm(t))
+    return t[:140]
 
 
 def _bad_title(t):
@@ -334,14 +356,20 @@ def _bad_title(t):
     tl = t.lower().strip()
     if tl in UI_JUNK_TITLES:
         return True
-    bad_parts = ['кешбэк', 'кэшбэк', 'бонусами', 'размеру скидки', 'пушкинская карта']
+    bad_parts = ['кешбэк', 'кэшбэк', 'бонусами', 'размеру скидки', 'пушкинская карта', 'cookie']
     if any(p in tl for p in bad_parts):
         return True
     if t.startswith('#') or t.startswith('@') or t.startswith('http'):
         return True
-    if re.fullmatch(rf'(?i)\d{{1,2}}\s+{MONTHS_RE}(?:\s+\d{{4}})?', tl):
+    date_only = (
+        rf'(?i)^(?:с\s+|до\s+)?\d{{1,2}}\s+{MONTHS_RE}(?:\s+\d{{4}})?'
+        rf'(?:\s+(?:и|[–—\-]|по)\s+\d{{1,2}}\s+{MONTHS_RE}(?:\s+\d{{4}})?)?$'
+    )
+    if re.fullmatch(date_only, tl):
         return True
     if re.match(r'^\d{2}\.\d{2}\.\d{2,4}', t):
+        return True
+    if not re.search(r'[а-яёa-z]{3,}', tl):
         return True
     return bool(re.fullmatch(r'[\W\d]+', t))
 
@@ -361,7 +389,7 @@ def extract_event_from_text(raw_text, city, url, src, strict=False):
     place = _extract_place(raw_text)
     title = ''
     for w in ls:
-        cand = clean_event_title(w, place)
+        cand = clean_event_title(w, place, src=src)
         if not _bad_title(cand) and not collect_dates(cand):
             title = cand
             break
@@ -384,18 +412,26 @@ def _scrape_links_page(base_url, city, src):
     if not raw or 'ничего не найдено' in raw.lower():
         return []
     ev, seen = [], set()
+    base_host = urlparse(base_url).netloc.lower()
     for m in re.finditer(r'(?is)<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)</a>', raw):
         href = urljoin(base_url, html.unescape(m.group(1)))
-        if not href.startswith('http') or href.rstrip('/') == base_url.rstrip('/'):
+        parsed = urlparse(href)
+        if parsed.scheme not in ('http', 'https') or href.rstrip('/') == base_url.rstrip('/'):
+            continue
+        if JUNK_PATH_RE.search(parsed.path):
             continue
         raw_txt = norm(untag(m.group(2)))
+        if len(raw_txt) < 6:
+            continue
         place = _extract_place(raw_txt)
         price = _extract_price(raw_txt)
-        txt = clean_event_title(raw_txt, place)
+        txt = clean_event_title(raw_txt, place, src=src)
         if _bad_title(txt):
             continue
         dts = collect_dates(raw_txt)
         if not dts:
+            continue
+        if src == 'bilet.mos.ru' and parsed.netloc.lower() == base_host and parsed.path in ('', '/'):
             continue
         k = (href, dts[0].isoformat())
         if k in seen:
@@ -427,7 +463,7 @@ def src_ict2go():
         dts = collect_dates(x)
         if not dts:
             continue
-        title = clean_event_title(L[i + 1]) if i + 1 < len(L) else ''
+        title = clean_event_title(L[i + 1], src='ict2go') if i + 1 < len(L) else ''
         if _bad_title(title):
             continue
         ev.append({
@@ -456,7 +492,7 @@ def src_allevents(city, slug):
         dts = collect_dates(x)
         if not dts:
             continue
-        title = clean_event_title(L[i - 1]) if i else ''
+        title = clean_event_title(L[i - 1], src='all-events') if i else ''
         if _bad_title(title):
             continue
         ev.append({
@@ -489,7 +525,7 @@ def src_kudago(city, location_slug):
     today = date.today()
     out = []
     for item in data:
-        title = clean_event_title(item.get('title'))
+        title = clean_event_title(item.get('title'), src='kudago')
         if _bad_title(title):
             continue
         valid = []
@@ -695,6 +731,9 @@ def push(events):
     tok = os.environ.get('CF_KV_TOKEN', '').strip()
     if not acc or not ns or not tok:
         print('ERROR: missing secrets')
+        return
+    if not events:
+        print('SKIP PUSH: scraped events is empty')
         return
     existing = fetch_kv_json(acc, ns, tok, 'events')
     blacklist = fetch_kv_json(acc, ns, tok, 'blacklist')
