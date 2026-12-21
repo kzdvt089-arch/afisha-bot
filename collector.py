@@ -655,7 +655,7 @@ def clean_event_title(raw_title, place='', src=''):
         return ''
     t = re.sub(r'^[\s+•·|–—\-#\d.)]+', '', t).strip()
     t = re.sub(r'(?i)(?:от\s*)?\d[\d\s]{0,6}\s*(?:руб\.?|р\.?|₽)', ' ', t)
-    t = re.sub(r'(?i)\b(?:со\s+)?скидк\w*\s+до\s+\d+\s*%?', ' ', t)
+    t = re.sub(r'(?i)\b(?:со\s+)?скидк\w*\s+до(?:\s+\d+\s*%?)?', ' ', t)
     t = re.sub(r'(?i)\b\d+\s*%', ' ', t)
     t = re.sub(rf'(?i)(?:^|\s)(?:\d[\d\s]{{0,5}}\s+)?до\s+(?:\d{{1,2}}\s+)?{MONTHS_RE}(?:\s+\d{{4}})?', ' ', t)
     t = re.sub(
@@ -665,7 +665,7 @@ def clean_event_title(raw_title, place='', src=''):
     t = re.sub(r'(?i)\s+со\s+скидкой\s+\d+\s*%?', ' ', t)
     t = re.sub(r'(?i)\(\s*(?:пн|вт|ср|чт|пт|сб|вс)\.?\s*\)', ' ', t)
     t = re.sub(r'(?i)\s+(?:пн|вт|ср|чт|пт|сб|вс)\b', ' ', t)
-    t = re.sub(r'(?i)\s+в\s+\d{1,2}:\d{2}\b', ' ', t)
+    t = re.sub(r'(?i)\b(?:в\s+)?\d{1,2}:\d{2}(?:\s*[–—-]\s*\d{1,2}:\d{2})?\b', ' ', t)
     t = re.sub(rf'(?i)\b\d+\s+{MONTHS_RE}\b', ' ', t)
     t = re.sub(r'(?i)\bбилеты\b.*$', ' ', t)
     t = re.sub(r'(?i)^(?:москва|санкт-петербург|оренбург|самара)\s+(?=[А-ЯЁA-Z«])', '', t)
@@ -700,7 +700,13 @@ def _bad_title(t):
         return True
     if t.startswith('#') or t.startswith('@') or t.startswith('http'):
         return True
-    if re.fullmatch(rf'(?i)(?:\d{{1,2}}\.\s*)?{MONTHS_RE}[\s,.:;—-]*(?:от\s*\d[\d\s]*)?', tl):
+    # Голые даты/месяцы/время (включая "19. Декабря", "Января 2027, 11:00", "Декабрь 2026")
+    if re.fullmatch(
+        rf'(?i)(?:\d{{1,2}}\.\s*)?{MONTHS_RE}(?:\s+\d{{2,4}})?(?:\s*,?\s*\d{{1,2}}:\d{{2}})?[\s,.:;—-]*(?:от\s*\d[\d\s]*)?',
+        tl,
+    ):
+        return True
+    if re.fullmatch(rf'(?i){MONTHS_RE}(?:\s+\d{{2,4}})?', tl):
         return True
     if re.match(rf'(?i)^(?:\d{{1,2}}\.\s*)?{MONTHS_RE}\s*[,:]', tl):
         return True
