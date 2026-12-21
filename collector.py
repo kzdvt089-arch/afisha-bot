@@ -94,7 +94,6 @@ VK_CHANNELS = [
     ('kkultspb', 'spb'), ('expoforum_spb', 'spb'),
 ]
 
-# (имя, url, город, тир). Сюда же добавляйте новые адреса из 3-го файла.
 WEB_SOURCES = [
     ('ticketland', 'https://www.ticketland.ru/afisha', 'msk', 'P1'),
     ('kassir-msk', 'https://msk.kassir.ru/', 'msk', 'P1'),
@@ -637,6 +636,9 @@ def clean_event_title(raw_title, place='', src=''):
     t = re.sub(r'(?i)^(?:спектакли|выставки|мюзиклы|концерты|кино|шоу|детям|стендап|экскурсии|фестивали)\s[·•|—-]\s*', '', t)
     t = re.sub(rf'(?i)\b\d{{1,2}}\s+{MONTHS_RE}(?:\s+\d{{4}})?\s*[–—-]\s*\d{{1,2}}\s+{MONTHS_RE}(?:\s+\d{{4}})?', ' ', t)
     t = re.sub(r'\s+(?:декабря|января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября)\s*$', '', t)
+    # Дочистка хвостов цен и висячих знаков пунктуации (например, "Декабря, : от 11000")
+    t = re.sub(r'(?i)(?:^|[\s,;:])(?:от\s*)?\d[\d\s]{0,6}(?:\s*(?:руб\.?|р\.?))?$', ' ', t)
+    t = re.sub(r'[,:]\s*(?=[,;:]|$)', ' ', t)
     if src == 'gorbilet':
         quotes = re.findall(r'«([^»]{4,90})»', t)
         if quotes:
@@ -648,7 +650,7 @@ def clean_event_title(raw_title, place='', src=''):
     if place and t.endswith(place):
         t = t[:-len(place)].strip(' ·—-')
     t = re.sub(r'\s*\([^)]*$', '', t)
-    t = re.sub(r'^[\s·•|—-]+|[\s·•|—-]+$', '', t)
+    t = re.sub(r'^[\s·•|—-,:;]+|[\s·•|—-,:;]+$', '', t)
     return _dedupe_adjacent_phrase(norm(t))[:140]
 
 
@@ -661,6 +663,11 @@ def _bad_title(t):
     if any(p in tl for p in ['кешбэк', 'кэшбэк', 'бонусами', 'размеру скидки', 'пушкинская карта', 'cookie']):
         return True
     if t.startswith('#') or t.startswith('@') or t.startswith('http'):
+        return True
+    # Обрывки вида "13. Декабря, : от 11000" или "Декабря, : от 1000"
+    if re.fullmatch(rf'(?i)(?:\d{{1,2}}\.\s*)?{MONTHS_RE}[\s,.:;—-]*от\s*\d[\d\s]*', tl):
+        return True
+    if re.match(rf'(?i)^(?:\d{{1,2}}\.\s*)?{MONTHS_RE}\s*[,:]', tl):
         return True
     date_only = (rf'(?i)^(?:с\s+|до\s+)?\d{{1,2}}\s+{MONTHS_RE}(?:\s+\d{{4}})?'
                  rf'(?:\s+(?:и|[–—-]|по)\s+\d{{1,2}}\s+{MONTHS_RE}(?:\s+\d{{4}})?)?$')
@@ -1098,6 +1105,8 @@ def merge_events(existing, scraped, blacklist, failed_sources):
             continue
         if e.get('src') == 'вручную':
             kept.append(e)
+            continue
+        if _bad_title(clean_event_title(e.get('title', ''), e.get('place', ''), e.get('src', ''))):
             continue
         base = (e.get('src') or '').split(':')[0]
         if e.get('src') in failed_sources or base in failed_sources:
