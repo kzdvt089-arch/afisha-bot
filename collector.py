@@ -1,11 +1,6 @@
 # -*- coding: utf-8 -*-
 """
 collector-v2.py — сбор событий: Москва, СПб, Самара, Оренбург (+области) и Онлайн.
-
-ENV: CF_ACCOUNT_ID, CF_NAMESPACE_ID, CF_KV_TOKEN, BOT_TOKEN?, ADMIN_ID?,
-     DRY_RUN=1, FORCE_ALL=1, FORCE_PUSH=1, MAX_WORKERS=8, HTTP_TIMEOUT=20,
-     TG_PAGES=10, HORIZON_DAYS=190, GUARD_MIN_RATIO=0.6, GUARD_MAX_FAIL=0.5,
-     QUARANTINE_AFTER=5, DEDUP_BY_PLACE=0
 """
 
 import html
@@ -99,6 +94,7 @@ VK_CHANNELS = [
     ('kkultspb', 'spb'), ('expoforum_spb', 'spb'),
 ]
 
+# (имя, url, город, тир). Сюда же добавляйте новые адреса из 3-го файла.
 WEB_SOURCES = [
     ('ticketland', 'https://www.ticketland.ru/afisha', 'msk', 'P1'),
     ('kassir-msk', 'https://msk.kassir.ru/', 'msk', 'P1'),
@@ -332,8 +328,6 @@ EVENT_WORDS_SOFT = EVENT_WORDS_STRICT + [
     'спектакл', 'ужин', 'хор', 'встреча', 'открытие', 'ёлка', 'елка',
     'вход свободный', 'регистраци', 'билет',
 ]
-EVENT_EMOJI_STRICT = ['🎶', '🎵', '🎤', '🎭', '🎬', '🎨', '🎻', '🎸', '🎧']
-EVENT_EMOJI_SOFT = EVENT_EMOJI_STRICT + ['🎉', '🍷', '🎊', '🥳', '🎈', '🎆', '🎇', '🥂', '🎲']
 
 MONTHS_RE = (
     r'(?:январ\w*|феврал\w*|март\w*|апрел\w*|ма[йя]\w*|июн\w*|'
@@ -594,13 +588,13 @@ def _extract_place(text):
         wl = w.lower()
         if any(k in wl for k in ['адрес:', 'место:', 'ул.', 'пр.', 'пр-т', 'трц ', 'тц ',
                                  'музей', 'театр', 'клуб ', 'бар ', 'ресторан', 'кафе ']):
-            return re.sub(r'^[📍\s]+', '', w)[:60]
+            return re.sub(r'^[\s]+', '', w)[:60]
     return ''
 
 
 def _extract_price(text):
     tl = (text or '').lower()
-    m = re.search(r'(?:от\s*)?(\d[\d\s]{1,6})\s*(?:₽|руб.?|р.)', tl)
+    m = re.search(r'(?:от\s*)?(\d[\d\s]{1,6})\s*(?:руб.?|р.)', tl)
     has_free = ('бесплатно' in tl or 'вход свободный' in tl or 'свободный вход' in tl)
     has_reg = ('регистрац' in tl)
     if m:
@@ -629,7 +623,7 @@ def clean_event_title(raw_title, place='', src=''):
     if not t:
         return ''
     t = re.sub(r'^[\s+•·|–—\-#\d\.\)]+', '', t).strip()
-    t = re.sub(r'(?i)(?:от\s*)?\d[\d\s]{0,5}\s*(?:₽|руб.?|р.)', ' ', t)
+    t = re.sub(r'(?i)(?:от\s*)?\d[\d\s]{0,5}\s*(?:руб.?|р.)', ' ', t)
     t = re.sub(
         rf'(?i)^\d[\d\s]{{1,6}}\s+(?:(?:до|от|с)\s+)?\d{{1,2}}\s+{MONTHS_RE}'
         rf'(?:\s+\d{{4}})?(?:\s+(?:и|[–—-])\s+\d{{1,2}}\s+{MONTHS_RE}(?:\s+\d{{4}})?)?', ' ', t)
@@ -643,7 +637,6 @@ def clean_event_title(raw_title, place='', src=''):
     t = re.sub(r'(?i)^(?:спектакли|выставки|мюзиклы|концерты|кино|шоу|детям|стендап|экскурсии|фестивали)\s[·•|—-]\s*', '', t)
     t = re.sub(rf'(?i)\b\d{{1,2}}\s+{MONTHS_RE}(?:\s+\d{{4}})?\s*[–—-]\s*\d{{1,2}}\s+{MONTHS_RE}(?:\s+\d{{4}})?', ' ', t)
     t = re.sub(r'\s+(?:декабря|января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября)\s*$', '', t)
-    t = re.sub(r'\s+–\s*(?:декабря|января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября)\s*$', '', t)
     if src == 'gorbilet':
         quotes = re.findall(r'«([^»]{4,90})»', t)
         if quotes:
@@ -701,8 +694,7 @@ def extract_event_from_text(raw_text, city, url, src, strict=False, ref_date=Non
     if any(s in low for s in (NEWS_STOP_STRICT if strict else AFISHA_STOP_SOFT)):
         return None
     words = EVENT_WORDS_STRICT if strict else EVENT_WORDS_SOFT
-    emojis = EVENT_EMOJI_STRICT if strict else EVENT_EMOJI_SOFT
-    if not (any(re.search(rf'\b{re.escape(w)}', low) for w in words) or any(e in plain for e in emojis)):
+    if not any(re.search(rf'\b{re.escape(w)}', low) for w in words):
         return None
     span = extract_date_span(plain, ref_date=ref_date)
     if not span:
@@ -1220,9 +1212,8 @@ def push(events, ok_sources, failed_sources, health, newly_q, restored, elapsed)
                  'total_users': 0, 'total_queries': 0, 'users_seen': {},
                  'collector_runs': []}
     today = date.today().isoformat()
-    if today not in stats['daily']:
-        stats['daily'][today] = {'users': 0, 'new': 0, 'queries': 0}
-    stats['collector_runs'].append({
+    stats.setdefault('daily', {}).setdefault(today, {'users': 0, 'new': 0, 'queries': 0, 'hour': {}})
+    stats.setdefault('collector_runs', []).append({
         'at': now_iso, 'total_events': len(final_events),
         'by_city': by_city, 'by_cat': by_cat,
         'ok': len(ok_sources), 'failed': len(failed_sources),
