@@ -2,16 +2,6 @@
 """
 collector-v2.py — сбор событий: Москва, СПб, Самара, Оренбург (+области) и Онлайн.
 
-Что делает:
-  - обходит кассы, афиши, площадки, Telegram, VK;
-  - приводит всё к одной карточке: дата, время, место, вход, ссылка, категория;
-  - областные площадки относит к городу-родителю (Тольятти/Сызрань -> sam, Орск/Кувандык -> ore);
-  - онлайн-события относит в город online;
-  * перед записью делает копию каталога в events_backup;
-  * если сбор провалился массово — не перезаписывает каталог и сообщает админу;
-  * источник, не ответивший 5 прогонов подряд, отключается до суточной пробы;
-  * пишет метрики в stats для админ-панели бота.
-
 ENV: CF_ACCOUNT_ID, CF_NAMESPACE_ID, CF_KV_TOKEN, BOT_TOKEN?, ADMIN_ID?,
      DRY_RUN=1, FORCE_ALL=1, FORCE_PUSH=1, MAX_WORKERS=8, HTTP_TIMEOUT=20,
      TG_PAGES=10, HORIZON_DAYS=190, GUARD_MIN_RATIO=0.6, GUARD_MAX_FAIL=0.5,
@@ -109,7 +99,6 @@ VK_CHANNELS = [
     ('kkultspb', 'spb'), ('expoforum_spb', 'spb'),
 ]
 
-# (имя, url, город, тир). P1 — каждый прогон, P2 — раз в 6 ч, P3 — раз в сутки.
 WEB_SOURCES = [
     ('ticketland', 'https://www.ticketland.ru/afisha', 'msk', 'P1'),
     ('kassir-msk', 'https://msk.kassir.ru/', 'msk', 'P1'),
@@ -266,7 +255,7 @@ WEB_SOURCES = [
 ]
 
 DISABLED_SOURCES = [
-    ('kudamoscow', 'https://kudamoscow.ru', 'msk', 'похож на клон KudaGo — проверить аффилиацию'),
+    ('kudamoscow', 'https://kudamoscow.ru', 'msk', 'похож на клон KudaGo'),
 ]
 
 SOURCE_AREA = {
@@ -639,7 +628,6 @@ def clean_event_title(raw_title, place='', src=''):
     t = norm(raw_title)
     if not t:
         return ''
-    # Убираем ведущие маркеры списков и разделители
     t = re.sub(r'^[\s+•·|–—\-#\d\.\)]+', '', t).strip()
     t = re.sub(r'(?i)(?:от\s*)?\d[\d\s]{0,5}\s*(?:₽|руб.?|р.)', ' ', t)
     t = re.sub(
@@ -647,7 +635,6 @@ def clean_event_title(raw_title, place='', src=''):
         rf'(?:\s+\d{{4}})?(?:\s+(?:и|[–—-])\s+\d{{1,2}}\s+{MONTHS_RE}(?:\s+\d{{4}})?)?', ' ', t)
     t = re.sub(r'(?i)верн[её]м\s+\d+\s*%', ' ', t)
     t = re.sub(r'(?i)\s+со\s+скидкой\s+\d+\s*%', ' ', t)
-    # Только отдельные слова дней недели (не внутри слов)
     t = re.sub(r'(?i)\s+(?:пн|вт|ср|чт|пт|сб|вс)\b', ' ', t)
     t = re.sub(r'(?i)\s+в\s+\d{1,2}:\d{2}\b', ' ', t)
     t = re.sub(r'\b\d{1,2}\b', ' ', t)
@@ -655,7 +642,6 @@ def clean_event_title(raw_title, place='', src=''):
     t = re.sub(r'(?i)^(?:москва|санкт-петербург|оренбург|самара)\s+(?=[А-ЯЁA-Z«])', '', t)
     t = re.sub(r'(?i)^(?:спектакли|выставки|мюзиклы|концерты|кино|шоу|детям|стендап|экскурсии|фестивали)\s[·•|—-]\s*', '', t)
     t = re.sub(rf'(?i)\b\d{{1,2}}\s+{MONTHS_RE}(?:\s+\d{{4}})?\s*[–—-]\s*\d{{1,2}}\s+{MONTHS_RE}(?:\s+\d{{4}})?', ' ', t)
-    # Убираем хвостовые месяцы, которые приклеились к названию
     t = re.sub(r'\s+(?:декабря|января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября)\s*$', '', t)
     t = re.sub(r'\s+–\s*(?:декабря|января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября)\s*$', '', t)
     if src == 'gorbilet':
@@ -1227,7 +1213,6 @@ def push(events, ok_sources, failed_sources, health, newly_q, restored, elapsed)
         alert('<b>Четверть источников молчит</b>\n' + str(len(failed_sources)) + ' из ' + str(total) +
               '. Каталог обновлён. Подробности: /status', 'partial')
 
-    # Запись в stats для админ-панели бота
     stats = kv_read('stats')[1]
     if not isinstance(stats, dict):
         stats = {'daily': {}, 'cities': {}, 'categories': {}, 'actions': {},
