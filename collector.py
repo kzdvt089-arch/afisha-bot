@@ -1,296 +1,144 @@
-# -*- coding: utf-8 -*-
-"""
-collector-v2.py — сбор событий: Москва, СПб, Самара, Оренбург (+области) и Онлайн.
-
-Что делает:
-  - обходит кассы, афиши, площадки, библиотеки, музеи, парки, власть, бизнес и онлайн;
-  - приводит всё к одной карточке: дата, время, место, вход, ссылка, категория;
-  - областные площадки относит к городу-родителю (Тольятти/Сызрань -> sam, Орск/Кувандык -> ore);
-  - онлайн-события относит в город online;
-  - перед записью делает копию каталога в events_backup;
-  - если сбор провалился массово — не перезаписывает каталог и сообщает админу;
-  - источник, не ответивший 5 прогонов подряд, отключается до суточной пробы.
-
-ENV: CF_ACCOUNT_ID, CF_NAMESPACE_ID, CF_KV_TOKEN, BOT_TOKEN?, ADMIN_ID?,
-     DRY_RUN=1, FORCE_ALL=1, FORCE_PUSH=1, MAX_WORKERS=8, HTTP_TIMEOUT=20,
-     TG_PAGES=10, HORIZON_DAYS=190, GUARD_MIN_RATIO=0.6, GUARD_MAX_FAIL=0.5,
-     QUARANTINE_AFTER=5, DEDUP_BY_PLACE=0
-"""
-
 import html
 import json
 import os
 import re
-import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta, timezone
 from urllib.parse import urljoin, urlparse
-
 import requests
 
 UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36'
 HEADERS = {'User-Agent': UA, 'Accept-Language': 'ru-RU,ru;q=0.9'}
 
-DRY_RUN = os.environ.get('DRY_RUN') == '1'
-FORCE_ALL = os.environ.get('FORCE_ALL') == '1'
-FORCE_PUSH = os.environ.get('FORCE_PUSH') == '1'
-MAX_WORKERS = int(os.environ.get('MAX_WORKERS', '8'))
-HTTP_TIMEOUT = int(os.environ.get('HTTP_TIMEOUT', '20'))
-TG_PAGES = int(os.environ.get('TG_PAGES', '10'))
-HORIZON_DAYS = int(os.environ.get('HORIZON_DAYS', '190'))
-GUARD_MIN_RATIO = float(os.environ.get('GUARD_MIN_RATIO', '0.6'))
-GUARD_MAX_FAIL = float(os.environ.get('GUARD_MAX_FAIL', '0.5'))
-QUARANTINE_AFTER = int(os.environ.get('QUARANTINE_AFTER', '5'))
-DEDUP_BY_PLACE = os.environ.get('DEDUP_BY_PLACE', '0') == '1'
-
-KV = {
-    'acc': os.environ.get('CF_ACCOUNT_ID', '').strip(),
-    'ns': os.environ.get('CF_NAMESPACE_ID', '').strip(),
-    'tok': os.environ.get('CF_KV_TOKEN', '').strip(),
-}
-
 CITY_SLUGS = {
-    'msk': {'timepad': 'moscow', 'gorodov': 'moskva', 'afisha': 'msk', 'allevents': 'moskva'},
-    'spb': {'timepad': 'saint-petersburg', 'gorodov': 'sankt-peterburg', 'afisha': 'spb', 'allevents': 'sankt-peterburg'},
-    'sam': {'timepad': 'samara', 'gorodov': 'samara', 'afisha': 'samara', 'allevents': 'samara'},
-    'ore': {'timepad': 'orenburg', 'gorodov': 'orenburg', 'afisha': 'orenburg', 'allevents': 'orenburg'},
+    'msk': {
+        'timepad': 'moscow',
+        'gorodov': 'moskva',
+        'afisha': 'msk',
+        'allevents': 'moskva',
+        'kudago': 'msk',
+    },
+    'spb': {
+        'timepad': 'saint-petersburg',
+        'gorodov': 'sankt-peterburg',
+        'afisha': 'spb',
+        'allevents': 'sankt-peterburg',
+        'kudago': 'spb',
+    },
+    'sam': {
+        'timepad': 'samara',
+        'gorodov': 'samara',
+        'afisha': 'samara',
+        'allevents': 'samara',
+        'kudago': None,
+    },
+    'ore': {
+        'timepad': 'orenburg',
+        'gorodov': 'orenburg',
+        'afisha': 'orenburg',
+        'allevents': 'orenburg',
+        'kudago': None,
+    },
 }
 
 TG_AFISHA_CHANNELS = [
-    ('look_at_stars', 'ore'), ('RobinOren', 'ore'), ('foodcity56', 'ore'),
-    ('afishaorb', 'ore'), ('afisha56', 'ore'),
-    ('afisha_samara', 'sam'), ('FrancAffiche', 'sam'),
-    ('afishaspbtop', 'spb'), ('spbafisha', 'spb'), ('gopeterburg', 'spb'),
-    ('afishams', 'msk'), ('afisha', 'msk'), ('shodim_msk', 'msk'),
-    ('moscow_dla_was', 'msk'), ('msk_af', 'msk'), ('dgmoskva', 'msk'),
-    ('moskvasdetmi', 'msk'), ('ritmMoscow', 'msk'), ('moscowculturelife', 'msk'),
-    ('msk_deti', 'msk'), ('moscow_snob', 'msk'), ('mcktime', 'msk'),
-    ('uptown_moscow', 'msk'), ('moscowach', 'msk'),
-    ('smp_racing', 'msk'), ('smp_rskg', 'msk'), ('moscowraceway_official', 'msk'),
-    ('depomos', 'msk'), ('trivokzaladepo', 'msk'), ('detstvo_msk', 'msk'),
-    ('moscowfests', 'msk'), ('parkyauza_news', 'msk'), ('russpassmag', 'msk'),
-    ('TimepadRU', 'msk'), ('gowithRussia', 'msk'),
-    ('moscow_culture', 'msk'), ('mosmuseum', 'msk'), ('dvevmoskve', 'msk'),
-    ('kudashechnaya', 'msk'), ('mskafisha', 'msk'), ('freemoscowevent', 'msk'),
-    ('freeartnewsletter', 'msk'), ('moscowes', 'msk'), ('hlebozavod9', 'msk'),
-    ('boilingpoints', 'msk'),
+    ('look_at_stars', 'ore'),
+    ('RobinOren', 'ore'),
+    ('foodcity56', 'ore'),
+    ('afishaorb', 'ore'),
+    ('afisha56', 'ore'),
+    ('afisha_samara', 'sam'),
+    ('afishaspbtop', 'spb'),
+    ('afishams', 'msk'),
+    ('afisha', 'msk'),
+    ('kudago', 'msk'),
+    ('shodim_msk', 'msk'),
+    ('moscow_dla_was', 'msk'),
+    ('msk_af', 'msk'),
+    ('dgmoskva', 'msk'),
+    ('moskvasdetmi', 'msk'),
+    ('ritmMoscow', 'msk'),
+    ('moscowculturelife', 'msk'),
+    ('msk_deti', 'msk'),
+    ('moscow_snob', 'msk'),
+    ('mcktime', 'msk'),
+    ('uptown_moscow', 'msk'),
+    ('moscowach', 'msk'),
+    ('smp_racing', 'msk'),
+    ('smp_rskg', 'msk'),
+    ('moscowraceway_official', 'msk'),
+    ('depomos', 'msk'),
+    ('trivokzaladepo', 'msk'),
+    ('detstvo_msk', 'msk'),
+    ('moscowfests', 'msk'),
+    ('parkyauza_news', 'msk'),
+    ('russpassmag', 'msk'),
+    ('TimepadRU', 'msk'),
+    ('gowithRussia', 'msk'),
 ]
 
 TG_NEWS_CHANNELS = [
-    ('orenburg', 'ore'), ('orenburg_media', 'ore'), ('orenburg_smi', 'ore'),
-    ('press_sluzhba56', 'ore'), ('orenburg_tg', 'ore'), ('glavnoe56', 'ore'),
-    ('solntsev_official', 'ore'),
-    ('adm_samara', 'sam'), ('SamarOblast', 'sam'), ('fedorishchev_official', 'sam'),
-    ('kult_spb', 'spb'), ('a_beglov', 'spb'),
-    ('tpp_rf', 'msk'), ('hseinc', 'msk'),
+    ('orenburg', 'ore'),
+    ('orenburg_media', 'ore'),
+    ('orenburg_smi', 'ore'),
+    ('press_sluzhba56', 'ore'),
 ]
+
+TG_PAGES = 10
 
 VK_CHANNELS = [
-    ('foodcity_orenburg', 'ore'), ('zima_v_orenburge', 'ore'), ('molodoren', 'ore'),
-    ('goragrebeni', 'ore'), ('cool__weekend', 'ore'), ('m_art_museum', 'ore'),
-    ('kudaoren56', 'ore'), ('oren_afisha', 'ore'), ('afishaorb', 'ore'),
-    ('kudashoditsdetmiorenburg', 'ore'), ('orengo1', 'ore'), ('neskuchno56', 'ore'),
-    ('afisha_oren', 'ore'), ('afisha_orenburg', 'ore'), ('neurobussines_6', 'ore'),
-    ('nashivgorodeoren', 'ore'), ('orenburg.kassir', 'ore'), ('orenfilarmonia56', 'ore'),
-    ('orenlib', 'ore'), ('omizo', 'ore'), ('gorkassa_ru', 'ore'),
-    ('mybiz63', 'sam'), ('sounb63', 'sam'), ('alabinmuseum', 'sam'),
-    ('parkisamara', 'sam'), ('lada.arena', 'sam'), ('utk.ssau', 'sam'),
-    ('grufest', 'sam'), ('kamernaya', 'sam'), ('francaffiche', 'sam'),
-    ('afishamsk1', 'msk'), ('besplatmoscow', 'msk'), ('wherefree', 'msk'),
-    ('afishabestmsk', 'msk'), ('kidsmsk', 'msk'), ('club199764571', 'msk'),
-    ('freemosevents', 'msk'), ('mosholidays', 'msk'), ('msk_u_events', 'msk'),
-    ('afisha777', 'msk'), ('busnesgame', 'msk'), ('all_event_vk_msk', 'msk'),
-    ('mskweek', 'msk'), ('vhodmsc', 'msk'), ('treningi_moscow', 'msk'),
-    ('sukhodolskiypro', 'msk'), ('club25096480', 'msk'), ('biznesdni', 'msk'),
-    ('businessclub56', 'msk'), ('silnoe_okruzhenie', 'msk'), ('expocentrmsk', 'msk'),
-    ('mos.afisha', 'msk'), ('biletmosru', 'msk'),
-    ('kkultspb', 'spb'), ('expoforum_spb', 'spb'),
+    ('foodcity_orenburg', 'ore'),
+    ('zima_v_orenburge', 'ore'),
+    ('molodoren', 'ore'),
+    ('goragrebeni', 'ore'),
+    ('cool__weekend', 'ore'),
+    ('m_art_museum', 'ore'),
+    ('kudaoren56', 'ore'),
+    ('oren_afisha', 'ore'),
+    ('afishaorb', 'ore'),
+    ('kudashoditsdetmiorenburg', 'ore'),
+    ('orengo1', 'ore'),
+    ('neskuchno56', 'ore'),
+    ('afisha_oren', 'ore'),
+    ('afisha_orenburg', 'ore'),
+    ('neurobussines_6', 'ore'),
+    ('nashivgorodeoren', 'ore'),
+    ('afishamsk1', 'msk'),
+    ('besplatmoscow', 'msk'),
+    ('wherefree', 'msk'),
+    ('afishabestmsk', 'msk'),
+    ('kidsmsk', 'msk'),
+    ('club199764571', 'msk'),
+    ('freemosevents', 'msk'),
+    ('mosholidays', 'msk'),
+    ('msk_u_events', 'msk'),
+    ('afisha777', 'msk'),
+    ('busnesgame', 'msk'),
+    ('all_event_vk_msk', 'msk'),
+    ('mskweek', 'msk'),
+    ('vhodmsc', 'msk'),
+    ('treningi_moscow', 'msk'),
+    ('sukhodolskiypro', 'msk'),
+    ('club25096480', 'msk'),
+    ('biznesdni', 'msk'),
+    ('businessclub56', 'msk'),
+    ('silnoe_okruzhenie', 'msk'),
+    ('expocentrmsk', 'msk'),
+    ('mos.afisha', 'msk'),
 ]
 
-# (имя, url, город, тир). P1 — каждый прогон, P2 — раз в 6 ч, P3 — раз в сутки.
 WEB_SOURCES = [
-    ('ticketland', 'https://www.ticketland.ru/afisha', 'msk', 'P1'),
-    ('kassir-msk', 'https://msk.kassir.ru/', 'msk', 'P1'),
-    ('bilet.mos.ru', 'https://bilet.mos.ru', 'msk', 'P1'),
-    ('gorbilet', 'https://gorbilet.ru/msk/', 'msk', 'P1'),
-    ('afisha7', 'https://afisha7.ru/', 'msk', 'P1'),
-    ('vkevent', 'https://vkevent.ru/current', 'msk', 'P1'),
-    ('kassir-spb', 'https://spb.kassir.ru/', 'spb', 'P1'),
-    ('ticketland-spb', 'https://spb.ticketland.ru/', 'spb', 'P1'),
-    ('bileter', 'https://www.bileter.ru/', 'spb', 'P1'),
-    ('ticketburg', 'https://ticketburg.com/afisha', 'spb', 'P1'),
-    ('gorbilet-spb', 'https://gorbilet.ru/spb/', 'spb', 'P1'),
-    ('kassir-sam', 'https://smr.kassir.ru/', 'sam', 'P1'),
-    ('ticketland-sam', 'https://smr.ticketland.ru/', 'sam', 'P1'),
-    ('afishagoroda-sam', 'https://smr.afishagoroda.ru/', 'sam', 'P1'),
-    ('kassir-tlt', 'https://tlt.kassir.ru/', 'sam', 'P1'),
-    ('afishagoroda-tlt', 'https://tlt.afishagoroda.ru/', 'sam', 'P1'),
-    ('bilettlt', 'https://bilettlt.ru/', 'sam', 'P1'),
-    ('63-afisha', 'https://63.ru/afisha/', 'sam', 'P1'),
-    ('kassir-ore', 'https://orenburg.kassir.ru/', 'ore', 'P1'),
-    ('ticketland-ore', 'https://orenburg.ticketland.ru/', 'ore', 'P1'),
-    ('okkassa', 'https://orb.okkassa.ru/', 'ore', 'P1'),
-    ('kassy-ore', 'https://orenburg.kassy.ru/', 'ore', 'P1'),
-    ('afishagoroda-ore', 'https://oren.afishagoroda.ru/', 'ore', 'P1'),
-    ('quicktickets', 'https://quicktickets.ru/', 'ore', 'P1'),
-    ('56-afisha', 'https://56.ru/', 'ore', 'P1'),
-
-    ('expocentr', 'https://www.expocentr.ru/ru/events/', 'msk', 'P2'),
-    ('vdnh', 'https://expo.vdnh.ru/events', 'msk', 'P2'),
-    ('vdnh-main', 'https://vdnh.ru/', 'msk', 'P2'),
-    ('katok-vdnh', 'https://katok.vdnh.ru/', 'msk', 'P2'),
-    ('park-gorkogo', 'https://parkgorkogo.ru/', 'msk', 'P2'),
-    ('ges-2', 'https://ges-2.org/', 'msk', 'P2'),
-    ('zaryadye-hall', 'https://zaryadyehall.ru/events', 'msk', 'P2'),
-    ('zaryadye-park', 'https://zaryadyepark.ru/', 'msk', 'P2'),
-    ('mmdm', 'https://mmdm.ru/afisha', 'msk', 'P2'),
-    ('moskino', 'https://moskino.ru/events', 'msk', 'P2'),
-    ('planetarium-msk', 'https://planetarium-moscow.ru/schedule', 'msk', 'P2'),
-    ('mosconcert', 'https://mosconcert.ru/', 'msk', 'P2'),
-    ('bolshoi', 'https://bolshoi.ru/', 'msk', 'P2'),
-    ('lenkom', 'https://lenkom.ru/', 'msk', 'P2'),
-    ('theatre-of-nations', 'https://theatreofnations.ru/events', 'msk', 'P2'),
-    ('mxat', 'https://mxat.ru/', 'msk', 'P2'),
-    ('crocus-expo', 'https://www.crocus-expo.ru/exhibition/plan.php', 'msk', 'P2'),
-    ('russia.ru', 'https://russia.ru/events', 'msk', 'P2'),
-    ('mosmolodezh', 'https://mosmolodezh.ru/events', 'msk', 'P2'),
-    ('zima-mos', 'https://zima.mos.ru/', 'msk', 'P2'),
-    ('leto-mos', 'https://leto.mos.ru/', 'msk', 'P2'),
-    ('cdp', 'https://cdp.moscow/events', 'msk', 'P2'),
-    ('technograd', 'https://event.technograd.moscow/', 'msk', 'P2'),
-    ('technopolis-msk', 'https://technomoscow.ru/', 'msk', 'P2'),
-    ('zotov', 'https://centrezotov.ru/', 'msk', 'P2'),
-    ('flacon', 'https://design-zavod.ru/afisha', 'msk', 'P2'),
-    ('artplay', 'https://artplay.ru/events', 'msk', 'P2'),
-    ('winzavod', 'https://winzavod.ru/', 'msk', 'P2'),
-    ('supermetall', 'https://supermetall.com/', 'msk', 'P2'),
-    ('mts-live', 'https://mts-live.ru/', 'msk', 'P2'),
-    ('mbm', 'https://mbm.mos.ru/', 'msk', 'P2'),
-    ('mariinsky', 'https://mariinsky.ru/', 'spb', 'P2'),
-    ('mikhailovsky', 'https://mikhailovsky.ru/afisha/performances/', 'spb', 'P2'),
-    ('alexandrinsky', 'https://alexandrinsky.ru/afisha-i-bilety/repertuar/', 'spb', 'P2'),
-    ('bdt', 'https://bdt.spb.ru/afisha/', 'spb', 'P2'),
-    ('bkz', 'https://bkz.ru/', 'spb', 'P2'),
-    ('a2', 'https://a2.fm/', 'spb', 'P2'),
-    ('aurora', 'https://aurora.fm/', 'spb', 'P2'),
-    ('capella', 'https://capella-spb.ru/', 'spb', 'P2'),
-    ('filspb-kids', 'https://filspb.ru/', 'spb', 'P2'),
-    ('philharmonia-spb', 'https://philharmonia.spb.ru/', 'spb', 'P2'),
-    ('hermitage', 'https://www.hermitagemuseum.org/', 'spb', 'P2'),
-    ('rusmuseum', 'https://rusmuseum.ru/', 'spb', 'P2'),
-    ('erarta', 'https://erarta.com/', 'spb', 'P2'),
-    ('sevcable', 'https://sevcableport.ru/', 'spb', 'P2'),
-    ('newholland', 'https://newhollandsp.ru/', 'spb', 'P2'),
-    ('expoforum', 'https://www.expoforum.ru/calendar/', 'spb', 'P2'),
-    ('igora-drive', 'https://drive-igora.ru/', 'spb', 'P2'),
-    ('samopera', 'https://opera-samara.ru/', 'sam', 'P2'),
-    ('samdrama', 'https://dramtheatre.ru/', 'sam', 'P2'),
-    ('samart', 'https://samart.ru/poster', 'sam', 'P2'),
-    ('samarskaya-ploshchad', 'https://theater-samara.ru/', 'sam', 'P2'),
-    ('kamernaya-scena', 'https://ksc-samara.ru/', 'sam', 'P2'),
-    ('teatr-gorod', 'https://teatrsamara.ru/', 'sam', 'P2'),
-    ('masterskaya', 'https://smdtm.ru/', 'sam', 'P2'),
-    ('sam-puppet', 'https://samarapuppet.ru/', 'sam', 'P2'),
-    ('lukomor', 'https://lukmor.ru/', 'sam', 'P2'),
-    ('dk-metallurg-sam', 'https://dkmsamara.ru/', 'sam', 'P2'),
-    ('samara-arena', 'https://arena63.ru/', 'sam', 'P2'),
-    ('alabin', 'https://www.alabin.ru/', 'sam', 'P2'),
-    ('samaramodern', 'https://samaramodern.ru/', 'sam', 'P2'),
-    ('samaracosmos', 'https://samaracosmos.ru/', 'sam', 'P2'),
-    ('parki-samara', 'https://parki-samara.ru/', 'sam', 'P2'),
-    ('expo-volga', 'https://expo-volga.ru/', 'sam', 'P2'),
-    ('grusha', 'https://grushinfestival.ru/', 'sam', 'P2'),
-    ('dk-tlt', 'https://dk-tlt.ru/', 'sam', 'P2'),
-    ('teatr-koleso', 'https://teatr-koleso.ru/', 'sam', 'P2'),
-    ('tlt-puppet', 'https://tlteatrkukol.ru/', 'sam', 'P2'),
-    ('lada-arena', 'https://tlt-arena.ru/', 'sam', 'P2'),
-    ('orendrama', 'https://orendrama.ru/', 'ore', 'P2'),
-    ('orenmuzcom', 'https://orenmuzcom.ru/afisha', 'ore', 'P2'),
-    ('oren-puppet', 'https://teatr-kukol.ru/afisha', 'ore', 'P2'),
-    ('faizi', 'https://faizi.ru/', 'ore', 'P2'),
-    ('gazovik', 'https://gazovik-ozon.ru/afisha', 'ore', 'P2'),
-    ('dk-rossiya', 'https://orenburg.kassir.ru/doma-kultury/dk-rossiya', 'ore', 'P2'),
-    ('dk-ekspress', 'https://orenburg.kassir.ru/doma-kultury/dvorets-kulturyi-ekspress', 'ore', 'P2'),
-    ('orenlib', 'https://orenlib.ru/afisha', 'ore', 'P2'),
-    ('omizo', 'https://omizo.ru/', 'ore', 'P2'),
-    ('ogikm', 'https://ogikm.ru/', 'ore', 'P2'),
-    ('grebeni', 'https://grebeni.ru/', 'ore', 'P2'),
-    ('kuvandyk365', 'https://kuva365.orb.ru/', 'ore', 'P2'),
-
-    ('libsmr', 'https://libsmr.ru/', 'sam', 'P3'),
-    ('sodb', 'https://sodb.ru/', 'sam', 'P3'),
-    ('samaraobs', 'https://samaraobs.ru/info/posters/', 'sam', 'P3'),
-    ('samadm', 'https://samadm.ru/', 'sam', 'P3'),
-    ('mybiz63', 'https://mybiz63.ru/', 'sam', 'P3'),
-    ('tpp-samara', 'https://samara.tpprf.ru/', 'sam', 'P3'),
-    ('orenlib-portal', 'https://portal.orenlib.ru/', 'ore', 'P3'),
-    ('orenburg-gov', 'https://orenburg-gov.ru/', 'ore', 'P3'),
-    ('mybiz56', 'https://xn--56-9kcqjffxnf3b.xn--p1ai/', 'ore', 'P3'),
-    ('omdn', 'https://xn--d1apeb.xn--p1ai/', 'ore', 'P3'),
-    ('56orb', 'https://56orb.ru/tags/kultura', 'ore', 'P3'),
-    ('aif-oren', 'https://oren.aif.ru/', 'ore', 'P3'),
-    ('ural56', 'https://ural56.ru/', 'ore', 'P3'),
-    ('tpp-rf', 'https://tpprf.ru/', 'msk', 'P3'),
-    ('tpp-spb', 'https://lo.tpprf.ru/ru/announcements/', 'spb', 'P3'),
-    ('mosopora', 'https://mosopora.ru/events', 'msk', 'P3'),
-    ('opora', 'https://opora.ru/news/events/', 'msk', 'P3'),
-    ('deloros', 'https://deloros.ru/', 'msk', 'P3'),
-    ('rspp', 'https://rspp.ru/', 'msk', 'P3'),
-    ('atlanty', 'https://atlanty.ru/', 'msk', 'P3'),
-    ('club500', 'https://www.club500.com/', 'msk', 'P3'),
-    ('rutalks', 'https://ru-talks.ru/events/', 'msk', 'P3'),
-    ('interforums', 'https://interforums.ru/', 'msk', 'P3'),
-    ('expomap', 'https://expomap.ru/', 'msk', 'P3'),
-    ('expocalendar', 'https://expocalendar.ru/', 'msk', 'P3'),
-    ('conferos', 'https://conferos.ru/', 'msk', 'P3'),
-    ('jugru', 'https://jugru.org/', 'msk', 'P3'),
-    ('ontico', 'https://ontico.ru/calendar.html', 'msk', 'P3'),
-    ('ontico-online', 'https://ontico.online/', 'online', 'P3'),
-    ('ods', 'https://ods.ai/', 'msk', 'P3'),
-    ('techweek', 'https://techweek.moscow/', 'msk', 'P3'),
-    ('aij', 'https://aij.ru/', 'msk', 'P3'),
-    ('productsense', 'https://productsense.io/', 'msk', 'P3'),
-    ('productconf', 'https://productconf.ru/', 'msk', 'P3'),
-    ('peoplesense', 'https://peoplesense.ru/', 'msk', 'P3'),
-    ('ideas-forum', 'https://ideas-forum.ru/', 'msk', 'P3'),
-    ('asi', 'https://asi.ru/', 'msk', 'P3'),
-    ('skillbox', 'https://live.skillbox.ru/calendar/', 'online', 'P3'),
-    ('otus', 'https://otus.ru/events/', 'online', 'P3'),
-    ('smprskg', 'https://rskg.smpracing.ru/calendar', 'msk', 'P3'),
-    ('raf-rcrs', 'https://raf-rcrs.ru/', 'msk', 'P3'),
-    ('moscowraceway', 'https://moscowraceway.ru/', 'msk', 'P3'),
-    ('rupor', 'https://rupor.events/', 'msk', 'P3'),
-    ('arttube', 'https://arttube.ru/', 'msk', 'P3'),
+    ('expocentr', 'https://www.expocentr.ru/ru/events/', 'msk'),
+    ('vdnh', 'https://expo.vdnh.ru/events', 'msk'),
+    ('bilet.mos.ru', 'https://bilet.mos.ru', 'msk'),
+    ('kudamoscow', 'https://kudamoscow.ru', 'msk'),
+    ('ticketland', 'https://www.ticketland.ru/afisha', 'msk'),
+    ('mosmolodezh', 'https://mosmolodezh.ru/events', 'msk'),
+    ('gorbilet', 'https://gorbilet.ru/msk/', 'msk'),
+    ('russia.ru', 'https://russia.ru/events', 'msk'),
 ]
 
-# Отключено: похож на клон KudaGo, включать только после проверки.
-DISABLED_SOURCES = [('kudamoscow', 'https://kudamoscow.ru', 'msk')]
-
-SOURCE_AREA = {
-    'kassir-tlt': 'Тольятти', 'afishagoroda-tlt': 'Тольятти', 'bilettlt': 'Тольятти',
-    'dk-tlt': 'Тольятти', 'teatr-koleso': 'Тольятти', 'tlt-puppet': 'Тольятти',
-    'lada-arena': 'Тольятти', 'grebeni': 'Оренбургская область',
-    'kuvandyk365': 'Кувандык', 'ural56': 'Орск',
-}
-ONLINE_SOURCES = {'skillbox', 'otus', 'ontico-online'}
-ONLINE_HINTS = ['онлайн', 'online', 'вебинар', 'трансляц', 'стрим', 'zoom', 'зум',
-                'подключени по ссылке', 'участие онлайн', 'в прямом эфире', 'эфире']
-
-CAT_RULES = [
-    ('kids', ['детск', 'детям', 'ёлка', 'елка', 'малыш', 'kids', 'семейн', 'театр кукол', 'анимац', 'новогоднее представление']),
-    ('business', ['форум', 'конференц', 'нетворкинг', 'бизнес', 'митап', 'питч', 'стартап', 'предпринимат', 'делов', 'акселерат']),
-    ('edu', ['лекци', 'вебинар', 'семинар', 'тренинг', 'мастер-класс', 'воркшоп', 'интенсив', 'открытый урок', 'курс']),
-    ('music', ['концерт', 'оркестр', 'филармон', 'джаз', 'симфон', 'хор', 'акустик', 'квартирник', 'диджей', 'dj ', 'рок-']),
-    ('theatre', ['спектакл', 'театр', 'балет', 'опера', 'мюзикл', 'премьера', 'камерная сцена', 'постановк']),
-    ('art', ['выставк', 'музей', 'экспозиц', 'галере', 'инсталляц', 'вернисаж']),
-    ('fest', ['фестивал', 'ярмарк', 'маркет', 'праздник', 'день города', 'фест']),
-    ('sport', ['матч', 'турнир', 'забег', 'гонк', 'хоккей', 'футбол', 'каток', 'йога', 'тренировк', 'спидвей', 'лыж', 'сноуборд', 'соревнован']),
-    ('party', ['вечеринк', 'дискотек', 'квиз', 'стендап', 'шоу', 'караоке', 'вечер ', 'клуб']),
-    ('tour', ['экскурс', 'прогулк', 'гид ', 'тур по']),
-    ('cinema', ['кинопоказ', 'кино', 'фильм', 'мультфильм']),
-]
-
+# Жёсткий стоп-лист только для новостных каналов
 NEWS_STOP_STRICT = [
     'по итогам', 'определил', 'сообщает', 'стало известно', 'рейтинг',
     'итоги', 'подвели', 'назвали', 'выбрал', 'выбрала', 'выбрали',
@@ -305,11 +153,14 @@ NEWS_STOP_STRICT = [
     'штраф', 'налогов', 'инспектор', 'свидетельск', 'фнс',
     'заплатить', 'взыскан', 'неявк', 'госпошлин', 'тариф', 'закон вступит',
 ]
+
+# Мягкий стоп-лист для профильных афиш
 AFISHA_STOP_SOFT = [
     'дтп', 'пожар', 'пропал человек', 'погиб', 'задержали', 'полиция',
     'прокуратура', 'суд вынес', 'прогноз погоды', 'вакансии', 'требуется',
     'курс валют', 'ипотека', 'рассрочка',
 ]
+
 UI_JUNK_TITLES = {
     'пушкинская карта', 'кешбэк до 15%', 'кэшбэк до 15%', 'оплата бонусами',
     'все мероприятия', 'места в городе', 'по размеру скидки', 'выгода',
@@ -318,6 +169,7 @@ UI_JUNK_TITLES = {
     'экскурсии', 'фестивали', 'подписка', 'ещё мероприятия', 'еще мероприятия',
     'купить билет', 'подробнее', 'афиша событий', 'календарь событий',
 }
+
 EVENT_WORDS_STRICT = [
     'фестиваль', 'концерт', 'выставка', 'спектакль', 'мастер-класс',
     'премьера', 'диджей', 'dj', 'квиз', 'стендап', 'шоу', 'гастроли',
@@ -326,137 +178,92 @@ EVENT_WORDS_STRICT = [
     'тренинг', 'лекция', 'митап', 'экскурси', 'турнир', 'форум',
     'конференц', 'купить билет',
 ]
+
 EVENT_WORDS_SOFT = EVENT_WORDS_STRICT + [
     'приглашаем', 'праздник', 'показ', 'музыкальн', 'концертн',
     'спектакл', 'ужин', 'хор', 'встреча', 'открытие', 'ёлка', 'елка',
     'вход свободный', 'регистраци', 'билет',
 ]
+
 EVENT_EMOJI_STRICT = ['🎶', '🎵', '🎤', '🎭', '🎬', '🎨', '🎻', '🎸', '🎧']
 EVENT_EMOJI_SOFT = EVENT_EMOJI_STRICT + ['🎉', '🍷', '🎊', '🥳', '🎈', '🎆', '🎇', '🥂', '🎲']
+
+# Классификатор категорий — расширен под новогодний и семейный контент
+CAT_RULES = [
+    ('kids', [
+        'детск', 'детям', 'ёлка', 'елка', 'малыш', 'kids', 'семейн',
+        'театр кукол', 'анимац', 'новогоднее представление', 'дед мороз',
+        'снегурочк', 'снеговик', 'океанариум', 'аквариум', 'зоопарк',
+        'планетари', 'цирк', 'клоун', 'праздник для детей',
+    ]),
+    ('business', [
+        'форум', 'конференц', 'нетворкинг', 'бизнес', 'митап', 'питч',
+        'стартап', 'предпринимат', 'делов', 'акселерат', 'бизнес-завтрак',
+    ]),
+    ('edu', [
+        'лекци', 'вебинар', 'семинар', 'тренинг', 'мастер-класс', 'воркшоп',
+        'интенсив', 'открытый урок', 'курс', 'интеллектуальн', 'квиз',
+        'викторин', 'эрудит',
+    ]),
+    ('music', [
+        'концерт', 'оркестр', 'филармон', 'джаз', 'симфон', 'хор', 'акустик',
+        'квартирник', 'диджей', 'dj ', 'рок-', 'опера', 'балет', 'мюзикл',
+    ]),
+    ('theatre', [
+        'спектакл', 'театр', 'балет', 'опера', 'мюзикл', 'премьера',
+        'камерная сцена', 'постановк', 'драматург',
+    ]),
+    ('art', [
+        'выставк', 'музей', 'экспозиц', 'галере', 'инсталляц', 'вернисаж',
+        'арт-', 'картин',
+    ]),
+    ('fest', [
+        'фестивал', 'ярмарк', 'маркет', 'праздник', 'день города', 'фест',
+        'новый год', 'новогодн', 'рождеств', 'зимн', 'снег', 'подарк',
+        'гирлянд', 'каток', 'звездопад', 'салют', 'фейерверк', 'городок',
+        'резиденци',
+    ]),
+    ('sport', [
+        'матч', 'турнир', 'забег', 'гонк', 'хоккей', 'футбол', 'каток',
+        'йога', 'тренировк', 'спидвей', 'лыж', 'сноуборд', 'соревнован',
+        'фигурн', 'коньк',
+    ]),
+    ('party', [
+        'вечеринк', 'дискотек', 'квиз', 'стендап', 'шоу', 'караоке',
+        'вечер ', 'клуб', 'stand-up', 'импровиз',
+    ]),
+    ('tour', ['экскурс', 'прогулк', 'гид ', 'тур по', 'путешеств', 'маршрут']),
+    ('cinema', ['кинопоказ', 'кино', 'фильм', 'мультфильм', 'кинофест']),
+]
 
 MONTHS_RE = (
     r'(?:январ\w*|феврал\w*|март\w*|апрел\w*|ма[йя]\w*|июн\w*|'
     r'июл\w*|август\w*|сентябр\w*|октябр\w*|ноябр\w*|декабр\w*)'
 )
-MON = {'янв': 1, 'фев': 2, 'мар': 3, 'апр': 4, 'мая': 5, 'май': 5,
-       'июн': 6, 'июл': 7, 'авг': 8, 'сен': 9, 'окт': 10, 'ноя': 11, 'дек': 12}
+
+MON = {
+    'янв': 1, 'фев': 2, 'мар': 3, 'апр': 4, 'мая': 5, 'май': 5,
+    'июн': 6, 'июл': 7, 'авг': 8, 'сен': 9, 'окт': 10, 'ноя': 11, 'дек': 12,
+}
+
 JUNK_PATH_RE = re.compile(
     r'(?i)/(?:login|auth|signin|signup|privacy|policy|terms|about|contacts|faq|search|cart|basket|promo|bonus|map)'
 )
 
 SESSION = requests.Session()
 SESSION.headers.update(HEADERS)
-_local = threading.local()
-_print_lock = threading.Lock()
 
 
-def log(*a):
-    with _print_lock:
-        print(*a)
-
-
-def _sess():
-    s = getattr(_local, 'sess', None)
-    if s is None:
-        s = requests.Session()
-        s.headers.update(HEADERS)
-        _local.sess = s
-    return s
-
-
-def get(url, timeout=None):
-    for attempt in range(2):
-        try:
-            r = _sess().get(url, timeout=timeout or HTTP_TIMEOUT)
-            if r.status_code >= 500 and attempt == 0:
-                time.sleep(1.2)
-                continue
-            if r.status_code >= 400:
-                log(f'HTTP {r.status_code} {url}')
-                return ''
-            return r.text
-        except Exception as e:
-            if attempt == 0:
-                time.sleep(1.0)
-                continue
-            log('GET error', url, str(e)[:80])
+def get(url, timeout=25):
+    try:
+        r = SESSION.get(url, timeout=timeout)
+        if r.status_code >= 400:
+            print(f'HTTP {r.status_code} {url}')
             return ''
-    return ''
-
-
-def _kv_url(key):
-    return (f"https://api.cloudflare.com/client/v4/accounts/{KV['acc']}"
-            f"/storage/kv/namespaces/{KV['ns']}/values/{key}")
-
-
-def kv_read(key):
-    if not all(KV.values()):
-        return False, None
-    try:
-        r = SESSION.get(_kv_url(key), headers={'Authorization': f"Bearer {KV['tok']}"}, timeout=30)
-        if r.status_code == 404:
-            return True, None
-        if r.status_code != 200:
-            log(f'GET KV {key} HTTP {r.status_code}')
-            return False, None
-        return True, r.json()
+        return r.text
     except Exception as e:
-        log(f'GET KV {key} error:', str(e)[:120])
-        return False, None
-
-
-def kv_write(key, obj, ttl=None):
-    if DRY_RUN:
-        log(f'[DRY_RUN] skip write {key}')
-        return True
-    if not all(KV.values()):
-        log('ERROR: missing CF secrets')
-        return False
-    url = _kv_url(key) + (f'?expiration_ttl={int(ttl)}' if ttl else '')
-    for attempt in range(3):
-        try:
-            r = SESSION.put(url, headers={'Authorization': f"Bearer {KV['tok']}",
-                                          'Content-Type': 'application/json'},
-                            data=json.dumps(obj, ensure_ascii=False).encode('utf-8'), timeout=30)
-            if r.status_code == 200:
-                return True
-            log(f'PUT KV {key} HTTP {r.status_code} {r.text[:150]}')
-            if r.status_code in (429, 500, 502, 503, 504) and attempt < 2:
-                time.sleep(1.5 * (attempt + 1))
-                continue
-            return False
-        except Exception as e:
-            log(f'PUT KV {key} error:', str(e)[:120])
-            if attempt < 2:
-                time.sleep(1.5 * (attempt + 1))
-    return False
-
-
-def alert(text, reason, hours=6):
-    token = os.environ.get('BOT_TOKEN', '').strip()
-    admin = os.environ.get('ADMIN_ID', '').strip()
-    if not token or not admin:
-        log('ALERT (no BOT_TOKEN/ADMIN_ID):', text)
-        return
-    ok, state = kv_read('alert_state')
-    state = state if isinstance(state, dict) else {}
-    now = datetime.now(timezone.utc)
-    last = state.get(reason)
-    if last:
-        try:
-            if (now - datetime.fromisoformat(last)).total_seconds() < hours * 3600:
-                log('ALERT throttled:', reason)
-                return
-        except Exception:
-            pass
-    try:
-        requests.post(f'https://api.telegram.org/bot{token}/sendMessage',
-                      json={'chat_id': admin, 'text': text, 'parse_mode': 'HTML',
-                            'disable_web_page_preview': True}, timeout=15)
-        state[reason] = now.isoformat()
-        kv_write('alert_state', state)
-    except Exception as e:
-        log('ALERT send error:', str(e)[:120])
+        print('GET error', url, str(e)[:80])
+        return ''
 
 
 def norm(s):
@@ -572,28 +379,36 @@ def extract_date_span(text, ref_date=None):
             if not dt:
                 continue
             window = cleaned[max(0, dm.start() - 40):dm.start()].lower()
-            score = -3 if any(k in window for k in ('регистрац', 'заявк', 'до ')) else 0
+            score = 0
+            if any(k in window for k in ('регистрац', 'заявк', 'до ')):
+                score -= 3
             candidates.append((score, dt))
 
     if not candidates:
         return None
+
     today = date.today()
     max_score = max(c[0] for c in candidates)
-    best = [c[1] for c in candidates if c[0] == max_score]
-    future = sorted(d for d in best if d >= today - timedelta(days=1))
-    chosen = future[0] if future else sorted(best)[-1]
+    best_dts = [c[1] for c in candidates if c[0] == max_score]
+    future = sorted(d for d in best_dts if d >= today - timedelta(days=1))
+    chosen = future[0] if future else sorted(best_dts)[-1]
     return chosen, chosen
 
 
 def _extract_place(text):
     m = re.search(
-        r'(?:·|\n)\s*(?:Театр|Музей|Выставочный комплекс|ДК|Клуб|Центр|Площадка|Дворец)[^·\n]{3,55}', text)
+        r'(?:·|\n)\s*(?:Театр|Музей|Выставочный комплекс|ДК|Клуб|Центр|Площадка|Дворец)[^·\n]{3,55}',
+        text,
+    )
     if m:
         return norm(m.group(0).lstrip('·').strip())[:60]
     for w in lines(text):
         wl = w.lower()
-        if any(k in wl for k in ['адрес:', 'место:', 'ул.', 'пр.', 'пр-т', 'трц ', 'тц ',
-                                 'музей', 'театр', 'клуб ', 'бар ', 'ресторан', 'кафе ']):
+        markers = [
+            'адрес:', 'место:', 'ул.', 'пр.', 'пр-т', 'трц ', 'тц ',
+            'музей', 'театр', 'клуб ', 'бар ', 'ресторан', 'кафе ',
+        ]
+        if any(k in wl for k in markers):
             return re.sub(r'^[📍\s]+', '', w)[:60]
     return ''
 
@@ -628,19 +443,41 @@ def clean_event_title(raw_title, place='', src=''):
     t = norm(raw_title)
     if not t:
         return ''
+
+    # Убираем ведущие маркеры списков и разделители
+    t = re.sub(r'^[\s+•·|–—\-#\d\.\)]+', '', t).strip()
+
     t = re.sub(r'(?i)(?:от\s*)?\d[\d\s]{0,5}\s*(?:₽|руб.?|р.)', ' ', t)
     t = re.sub(
         rf'(?i)^\d[\d\s]{{1,6}}\s+(?:(?:до|от|с)\s+)?\d{{1,2}}\s+{MONTHS_RE}'
-        rf'(?:\s+\d{{4}})?(?:\s+(?:и|[–—-])\s+\d{{1,2}}\s+{MONTHS_RE}(?:\s+\d{{4}})?)?', ' ', t)
+        rf'(?:\s+\d{{4}})?(?:\s+(?:и|[–—-])\s+\d{{1,2}}\s+{MONTHS_RE}(?:\s+\d{{4}})?)?',
+        ' ',
+        t,
+    )
     t = re.sub(r'(?i)верн[её]м\s+\d+\s*%', ' ', t)
     t = re.sub(r'(?i)\s+со\s+скидкой\s+\d+\s*%', ' ', t)
+    # Только отдельные слова дней недели (не внутри слов)
     t = re.sub(r'(?i)\s+(?:пн|вт|ср|чт|пт|сб|вс)\b', ' ', t)
     t = re.sub(r'(?i)\s+в\s+\d{1,2}:\d{2}\b', ' ', t)
+    # Исправлено: было \d{1,2}+ (possessive, падает на Python < 3.11)
     t = re.sub(r'\b\d{1,2}\b', ' ', t)
     t = re.sub(r'(?i)\bбилеты\b.*$', ' ', t)
     t = re.sub(r'(?i)^(?:москва|санкт-петербург|оренбург|самара)\s+(?=[А-ЯЁA-Z«])', '', t)
-    t = re.sub(r'(?i)^(?:спектакли|выставки|мюзиклы|концерты|кино|шоу|детям|стендап|экскурсии|фестивали)\s[·•|—-]\s*', '', t)
-    t = re.sub(rf'(?i)\b\d{{1,2}}\s+{MONTHS_RE}(?:\s+\d{{4}})?\s*[–—-]\s*\d{{1,2}}\s+{MONTHS_RE}(?:\s+\d{{4}})?', ' ', t)
+    cat_re = (
+        r'(?i)^(?:спектакли|выставки|мюзиклы|концерты|кино|шоу|'
+        r'детям|стендап|экскурсии|фестивали)\s[·•|—-]\s*'
+    )
+    t = re.sub(cat_re, '', t)
+    range_re = (
+        rf'(?i)\b\d{{1,2}}\s+{MONTHS_RE}(?:\s+\d{{4}})?\s*[–—-]\s*'
+        rf'\d{{1,2}}\s+{MONTHS_RE}(?:\s+\d{{4}})?'
+    )
+    t = re.sub(range_re, ' ', t)
+
+    # Убираем хвостовые месяцы, которые приклеились к названию
+    t = re.sub(r'\s+(?:декабря|января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября)\s*$', '', t)
+    t = re.sub(r'\s+–\s*(?:декабря|января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября)\s*$', '', t)
+
     if src == 'gorbilet':
         quotes = re.findall(r'«([^»]{4,90})»', t)
         if quotes:
@@ -653,7 +490,8 @@ def clean_event_title(raw_title, place='', src=''):
         t = t[:-len(place)].strip(' ·—-')
     t = re.sub(r'\s*\([^)]*$', '', t)
     t = re.sub(r'^[\s·•|—-]+|[\s·•|—-]+$', '', t)
-    return _dedupe_adjacent_phrase(norm(t))[:140]
+    t = _dedupe_adjacent_phrase(norm(t))
+    return t[:140]
 
 
 def _bad_title(t):
@@ -662,12 +500,15 @@ def _bad_title(t):
     tl = t.lower().strip()
     if tl in UI_JUNK_TITLES:
         return True
-    if any(p in tl for p in ['кешбэк', 'кэшбэк', 'бонусами', 'размеру скидки', 'пушкинская карта', 'cookie']):
+    bad_parts = ['кешбэк', 'кэшбэк', 'бонусами', 'размеру скидки', 'пушкинская карта', 'cookie']
+    if any(p in tl for p in bad_parts):
         return True
     if t.startswith('#') or t.startswith('@') or t.startswith('http'):
         return True
-    date_only = (rf'(?i)^(?:с\s+|до\s+)?\d{{1,2}}\s+{MONTHS_RE}(?:\s+\d{{4}})?'
-                 rf'(?:\s+(?:и|[–—-]|по)\s+\d{{1,2}}\s+{MONTHS_RE}(?:\s+\d{{4}})?)?$')
+    date_only = (
+        rf'(?i)^(?:с\s+|до\s+)?\d{{1,2}}\s+{MONTHS_RE}(?:\s+\d{{4}})?'
+        rf'(?:\s+(?:и|[–—-]|по)\s+\d{{1,2}}\s+{MONTHS_RE}(?:\s+\d{{4}})?)?$'
+    )
     if re.fullmatch(date_only, tl):
         return True
     if re.match(r'^\d{2}\.\d{2}\.\d{2,4}', t):
@@ -678,6 +519,7 @@ def _bad_title(t):
 
 
 def classify(title, place='', src=''):
+    """Присваивает категорию событию."""
     blob = f'{title} {place} {src}'.lower()
     for cat, keys in CAT_RULES:
         if any(k in blob for k in keys):
@@ -685,21 +527,44 @@ def classify(title, place='', src=''):
     return 'other'
 
 
-def looks_online(text, src=''):
-    if src in ONLINE_SOURCES:
-        return True
-    low = (text or '').lower()
-    return any(k in low for k in ONLINE_HINTS)
+def alert(text, reason, hours=6):
+    """Сообщение админу с антиспамом. Молча выходит, если нет токена."""
+    token = os.environ.get('BOT_TOKEN', '').strip()
+    admin = os.environ.get('ADMIN_ID', '').strip()
+    if not token or not admin:
+        return
+    # Простой антиспам через файл в /tmp (не требует KV)
+    stamp_path = f'/tmp/alert_{reason}'
+    try:
+        if os.path.exists(stamp_path):
+            age = time.time() - os.path.getmtime(stamp_path)
+            if age < hours * 3600:
+                return
+    except Exception:
+        pass
+    try:
+        requests.post(
+            f'https://api.telegram.org/bot{token}/sendMessage',
+            json={'chat_id': admin, 'text': text, 'parse_mode': 'HTML', 'disable_web_page_preview': True},
+            timeout=15,
+        )
+        with open(stamp_path, 'w') as f:
+            f.write('1')
+    except Exception as e:
+        print('ALERT send error:', str(e)[:120])
 
 
 def extract_event_from_text(raw_text, city, url, src, strict=False, ref_date=None):
     plain = norm(untag(raw_text))
     low = plain.lower()
-    if any(s in low for s in (NEWS_STOP_STRICT if strict else AFISHA_STOP_SOFT)):
+    stop_list = NEWS_STOP_STRICT if strict else AFISHA_STOP_SOFT
+    if any(s in low for s in stop_list):
         return None
     words = EVENT_WORDS_STRICT if strict else EVENT_WORDS_SOFT
     emojis = EVENT_EMOJI_STRICT if strict else EVENT_EMOJI_SOFT
-    if not (any(re.search(rf'\b{re.escape(w)}', low) for w in words) or any(e in plain for e in emojis)):
+    has_word = any(re.search(rf'\b{re.escape(w)}', low) for w in words)
+    has_emoji = any(e in plain for e in emojis)
+    if not (has_word or has_emoji):
         return None
     span = extract_date_span(plain, ref_date=ref_date)
     if not span:
@@ -710,8 +575,10 @@ def extract_event_from_text(raw_text, city, url, src, strict=False, ref_date=Non
     t_start, t_end = extract_time(plain)
     place = _extract_place(raw_text)
     price_info = _extract_price(plain)
+
+    ls = lines(raw_text)
     title = ''
-    for w in lines(raw_text):
+    for w in ls:
         cand = clean_event_title(w, place, src=src)
         if not _bad_title(cand) and not extract_date_span(cand, ref_date=ref_date):
             title = cand
@@ -724,23 +591,31 @@ def extract_event_from_text(raw_text, city, url, src, strict=False, ref_date=Non
             title = cand
     if _bad_title(title):
         return None
+
     return {
-        'title': title, 's': start_dt.isoformat(), 'e': end_dt.isoformat(),
-        't_start': t_start, 't_end': t_end,
-        'city': 'online' if looks_online(plain, src) else city,
-        'url': url, 'src': src, 'place': place,
-        'price': price_info['price'], 'price_type': price_info['price_type'],
-        'reg': price_info['reg'], 'cat': classify(title, place, src),
+        'title': title,
+        's': start_dt.isoformat(),
+        'e': end_dt.isoformat(),
+        't_start': t_start,
+        't_end': t_end,
+        'city': city,
+        'url': url,
+        'src': src,
+        'place': place,
+        'price': price_info['price'],
+        'price_type': price_info['price_type'],
+        'reg': price_info['reg'],
+        'cat': classify(title, place, src),
     }
 
 
-def _scrape_links_page(base_url, city, src, raw=None):
-    if raw is None:
-        raw = get(base_url)
+def _scrape_links_page(base_url, city, src):
+    raw = get(base_url)
     if not raw or 'ничего не найдено' in raw.lower():
         return None
     ev, seen = [], set()
     base_host = urlparse(base_url).netloc.lower()
+    # Исправлена регулярка: убраны пробелы внутри
     for m in re.finditer(r'(?is)<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)</a>', raw):
         href = urljoin(base_url, html.unescape(m.group(1)))
         parsed = urlparse(href)
@@ -770,56 +645,28 @@ def _scrape_links_page(base_url, city, src, raw=None):
             continue
         seen.add(k)
         ev.append({
-            'title': txt, 's': start_dt.isoformat(), 'e': end_dt.isoformat(),
-            't_start': t_start, 't_end': t_end,
-            'city': 'online' if looks_online(raw_txt, src) else city,
-            'url': href, 'src': src, 'place': place,
-            'price': price_info['price'], 'price_type': price_info['price_type'],
-            'reg': price_info['reg'], 'cat': classify(txt, place, src),
+            'title': txt,
+            's': start_dt.isoformat(),
+            'e': end_dt.isoformat(),
+            't_start': t_start,
+            't_end': t_end,
+            'city': city,
+            'url': href,
+            'src': src,
+            'place': place,
+            'price': price_info['price'],
+            'price_type': price_info['price_type'],
+            'reg': price_info['reg'],
+            'cat': classify(txt, place, src),
         })
     return ev
 
 
-def _scrape_blocks_page(base_url, city, src, raw=None, window=8):
-    if raw is None:
-        raw = get(base_url)
+def src_ict2go():
+    base = 'https://ict2go.ru/events/'
+    raw = get(base)
     if not raw:
         return None
-    ls = lines(raw)
-    if not ls:
-        return []
-    ev, seen, buf = [], set(), []
-    for x in ls:
-        buf.append(x)
-        if len(buf) > window:
-            buf.pop(0)
-        item = extract_event_from_text('\n'.join(buf), city, base_url, src, strict=False)
-        if not item:
-            continue
-        k = (item['title'].lower(), item['s'], item['t_start'])
-        if k in seen:
-            continue
-        seen.add(k)
-        ev.append(item)
-    return ev
-
-
-def src_web(name, url, city):
-    raw = get(url)
-    if not raw:
-        return None
-    ev = _scrape_links_page(url, city, name, raw=raw)
-    if ev is None:
-        return None
-    if not ev:
-        ev2 = _scrape_blocks_page(url, city, name, raw=raw)
-        if ev2 is None:
-            return None
-        ev = ev2
-    return ev
-
-
-def _simple_list(base, raw, city, src, title_offset):
     L = lines(raw)
     ev = []
     for i, x in enumerate(L):
@@ -831,38 +678,133 @@ def _simple_list(base, raw, city, src, title_offset):
         start_dt, end_dt = span
         if end_dt < date.today() - timedelta(days=1):
             continue
-        j = i + title_offset
-        title = clean_event_title(L[j], src=src) if 0 <= j < len(L) else ''
+        title = clean_event_title(L[i + 1], src='ict2go') if i + 1 < len(L) else ''
         if _bad_title(title):
             continue
         ev.append({
-            'title': title, 's': start_dt.isoformat(), 'e': end_dt.isoformat(),
-            't_start': '', 't_end': '',
-            'city': 'online' if looks_online(title, src) else city,
-            'url': base, 'src': src, 'place': '', 'price': '',
-            'price_type': 'unknown', 'reg': False, 'cat': classify(title, '', src),
+            'title': title,
+            's': start_dt.isoformat(),
+            'e': end_dt.isoformat(),
+            't_start': '',
+            't_end': '',
+            'city': 'msk',
+            'url': base,
+            'src': 'ict2go',
+            'place': '',
+            'price': '',
+            'price_type': 'unknown',
+            'reg': False,
+            'cat': classify(title, '', 'ict2go'),
         })
     return ev
-
-
-def src_ict2go():
-    base = 'https://ict2go.ru/events/'
-    raw = get(base)
-    return None if not raw else _simple_list(base, raw, 'msk', 'ict2go', +1)
 
 
 def src_allevents(city, slug):
     base = f'https://all-events.ru/events/calendar/city-is-{slug}/?bxajaxid=/'
     raw = get(base)
-    return None if not raw else _simple_list('https://all-events.ru/events/', raw, city, 'all-events', -1)
+    if not raw:
+        return None
+    L = lines(raw)
+    ev = []
+    for i, x in enumerate(L):
+        if not re.findall(r'\d{2}\.\d{2}\.\d{2,4}', x) or len(x) > 60:
+            continue
+        span = extract_date_span(x)
+        if not span:
+            continue
+        start_dt, end_dt = span
+        if end_dt < date.today() - timedelta(days=1):
+            continue
+        title = clean_event_title(L[i - 1], src='all-events') if i else ''
+        if _bad_title(title):
+            continue
+        ev.append({
+            'title': title,
+            's': start_dt.isoformat(),
+            'e': end_dt.isoformat(),
+            't_start': '',
+            't_end': '',
+            'city': city,
+            'url': 'https://all-events.ru/events/',
+            'src': 'all-events',
+            'place': '',
+            'price': '',
+            'price_type': 'unknown',
+            'reg': False,
+            'cat': classify(title, '', 'all-events'),
+        })
+    return ev
+
+
+def src_kudago(city, location_slug):
+    since = int(time.time()) - 86400
+    url = (
+        f'https://kudago.com/public-api/v1.4/events/'
+        f'?location={location_slug}&actual_since={since}'
+        f'&page_size=100&fields=title,site_url,dates,place,price'
+    )
+    try:
+        r = SESSION.get(url, timeout=20)
+        if r.status_code != 200:
+            return None
+        data = r.json().get('results', [])
+    except Exception:
+        return None
+    today = date.today()
+    out = []
+    for item in data:
+        title = clean_event_title(item.get('title'), src='kudago')
+        if _bad_title(title):
+            continue
+        place_title = norm((item.get('place') or {}).get('title'))[:60]
+        raw_price = norm(item.get('price'))
+        price_info = _extract_price(raw_price)
+        seen_sessions = set()
+        for d in (item.get('dates') or []):
+            ts_s = d.get('start')
+            ts_e = d.get('end') or ts_s
+            if not ts_s:
+                continue
+            dt_s = date.fromtimestamp(ts_s)
+            dt_e = date.fromtimestamp(ts_e) if ts_e >= ts_s else dt_s
+            if dt_e < today - timedelta(days=1):
+                continue
+            t_start = datetime.fromtimestamp(ts_s).strftime('%H:%M')
+            if t_start == '00:00':
+                t_start = ''
+            sk = (dt_s.isoformat(), dt_e.isoformat(), t_start)
+            if sk in seen_sessions:
+                continue
+            seen_sessions.add(sk)
+            out.append({
+                'title': title,
+                's': dt_s.isoformat(),
+                'e': dt_e.isoformat(),
+                't_start': t_start,
+                't_end': '',
+                'city': city,
+                'url': item.get('site_url') or 'https://kudago.com',
+                'src': 'kudago',
+                'place': place_title,
+                'price': price_info['price'] or raw_price[:30],
+                'price_type': price_info['price_type'],
+                'reg': price_info['reg'],
+                'cat': classify(title, place_title, 'kudago'),
+            })
+    return out
 
 
 def _post_text(b):
-    m = re.search(r'(?is)class="tgme_widget_message_text[^"]*"[^>]*>([\s\S]*?)<div class="tgme_widget_message_footer', b)
+    m = re.search(
+        r'(?is)class="tgme_widget_message_text[^"]*"[^>]*>([\s\S]*?)<div class="tgme_widget_message_footer',
+        b,
+    )
     if m:
         return m.group(1)
     m = re.search(r'(?is)class="tgme_widget_message_text[^"]*"[^>]*>([\s\S]*?)</div>', b)
-    return m.group(1) if m else ''
+    if m:
+        return m.group(1)
+    return ''
 
 
 def _post_date(b):
@@ -883,12 +825,12 @@ def _pid(b):
 def src_tg_channel(username, city, strict=False):
     all_blocks, seen = [], set()
     url = 'https://t.me/s/' + username
-    got_any = False
+    got_any_page = False
     for _ in range(TG_PAGES):
         raw = get(url)
         if not raw:
             break
-        got_any = True
+        got_any_page = True
         if 'tgme_widget_message' not in raw:
             break
         blocks = re.split(r'(?i)<div class="tgme_widget_message_wrap', raw)[1:]
@@ -904,16 +846,17 @@ def src_tg_channel(username, city, strict=False):
         if not ids:
             break
         url = f'https://t.me/s/{username}?before={min(ids)}'
-    if not got_any:
+    if not got_any_page:
         return None
     ev = []
     for b in all_blocks:
         text = _post_text(b)
         if not text:
             continue
+        post_dt = _post_date(b)
         ml = re.search(r'(?is)class="tgme_widget_message_date"[^>]*href="([^"]+)"', b)
         post = html.unescape(ml.group(1)) if ml else 'https://t.me/' + username
-        item = extract_event_from_text(text, city, post, 'TG:' + username, strict=strict, ref_date=_post_date(b))
+        item = extract_event_from_text(text, city, post, 'TG:' + username, strict=strict, ref_date=post_dt)
         if item:
             ev.append(item)
     return ev
@@ -922,17 +865,17 @@ def src_tg_channel(username, city, strict=False):
 def _fetch_vk_html(slug):
     for url in (f'https://m.vk.com/{slug}', f'https://vk.com/{slug}'):
         try:
-            r = _sess().get(url, timeout=HTTP_TIMEOUT, allow_redirects=True)
+            r = SESSION.get(url, timeout=25, allow_redirects=True)
             txt = r.text or ''
             low = txt.lower()
             if r.status_code >= 400 or not txt:
                 continue
             if 'captcha' in low or ('вход в вконтакте' in low and 'wall_item' not in low):
-                log(f'  VK {slug}: blocked/auth ({r.status_code})')
+                # VK блокирует без авторизации — это ожидаемо, не шумим в лог
                 continue
             return txt, str(r.url)
         except Exception as e:
-            log(f'  VK {slug}: err {str(e)[:60]}')
+            print(f'  VK {slug}: err {str(e)[:60]}')
     return '', f'https://vk.com/{slug}'
 
 
@@ -954,159 +897,101 @@ def src_vk_channel(slug, city):
     return ev
 
 
-TIER_EVERY_HOURS = {'P1': 0, 'P2': 6, 'P3': 24}
-
-
-def tier_enabled(tier):
-    if FORCE_ALL:
-        return True
-    every = TIER_EVERY_HOURS.get(tier, 0)
-    return True if not every else datetime.now(timezone.utc).hour % every == 0
-
-
-def _finalize(e):
-    src = e.get('src') or ''
-    base = src.split(':')[0]
-    if base in SOURCE_AREA:
-        e['area'] = SOURCE_AREA[base]
-    if base in ONLINE_SOURCES:
-        e['city'] = 'online'
-    if not e.get('cat'):
-        e['cat'] = classify(e.get('title', ''), e.get('place', ''), src)
-    if (e.get('s') or '') > (date.today() + timedelta(days=HORIZON_DAYS)).isoformat():
-        return None
-    if (e.get('e') or e.get('s') or '') < (date.today() - timedelta(days=1)).isoformat():
-        return None
-    return e
-
-
-def collect(health):
-    ev, failed_sources, ok_sources = [], set(), set()
-    probe = FORCE_ALL or datetime.now(timezone.utc).hour == 0
-    quarantined = {s for s, h in health.items() if h.get('q')}
-    tasks = [('ict2go', src_ict2go, 'ict2go', 'P1')]
-
-    for name, url, city, tier in WEB_SOURCES:
-        tasks.append((name, lambda u=url, c=city, s=name: src_web(s, u, c), name, tier))
+def collect():
+    ev = []
+    failed_sources = set()
+    ok_sources = set()
+    tasks = [('ict2go', src_ict2go)]
+    for name, url, city in WEB_SOURCES:
+        tasks.append((name, lambda u=url, c=city, s=name: _scrape_links_page(u, c, s)))
     for city, slugs in CITY_SLUGS.items():
-        if slugs.get('allevents'):
-            tasks.append((f'all-events:{city}', lambda c=city, s=slugs['allevents']: src_allevents(c, s), 'all-events', 'P1'))
-        if slugs.get('gorodov'):
-            tasks.append((f'gorodzovet:{city}', lambda c=city, s=slugs['gorodov']: _scrape_links_page(
-                f'https://gorodzovet.ru/{s}/weekend/', c, 'gorodzovet'), 'gorodzovet', 'P1'))
-        if slugs.get('afisha'):
-            tasks.append((f'afisha.ru:{city}', lambda c=city, s=slugs['afisha']: _scrape_links_page(
-                f'https://www.afisha.ru/{s}/events/na-vyhodnye/', c, 'afisha.ru'), 'afisha.ru', 'P1'))
-        if slugs.get('timepad'):
-            tasks.append((f'timepad:{city}', lambda c=city, s=slugs['timepad']: _scrape_links_page(
-                f'https://afisha.timepad.ru/{s}/events', c, 'timepad'), 'timepad', 'P1'))
+        tasks.append((f'all-events-{city}', lambda c=city, s=slugs['allevents']: src_allevents(c, s)))
+        tasks.append(('gorodzovet', lambda c=city, s=slugs['gorodov']: _scrape_links_page(f'https://gorodzovet.ru/{s}/weekend/', c, 'gorodzovet')))
+        tasks.append(('afisha.ru', lambda c=city, s=slugs['afisha']: _scrape_links_page(f'https://www.afisha.ru/{s}/events/na-vyhodnye/', c, 'afisha.ru')))
+        tasks.append(('timepad', lambda c=city, s=slugs['timepad']: _scrape_links_page(f'https://afisha.timepad.ru/{s}/events', c, 'timepad')))
+        tasks.append(('afisha-gorodov', lambda c=city, s=slugs['gorodov']: _scrape_links_page(f'https://afisha-gorodov.ru/{s}/', c, 'afisha-gorodov')))
+        if slugs['kudago']:
+            tasks.append(('kudago', lambda c=city, s=slugs['kudago']: src_kudago(c, s)))
+    for src_name, fn in tasks:
+        res = fn()
+        if res is None:
+            failed_sources.add(src_name)
+            print(src_name, '-> FAILED (keeping previous)')
+        else:
+            ok_sources.add(src_name)
+            ev += res
+            print(src_name, '->', len(res))
     for username, city in TG_AFISHA_CHANNELS:
-        tasks.append((f'TG-AFISHA:{username}', lambda u=username, c=city: src_tg_channel(u, c, False), 'TG:' + username, 'P1'))
+        src_name = 'TG:' + username
+        res = src_tg_channel(username, city, strict=False)
+        if res is None:
+            failed_sources.add(src_name)
+            print('TG-AFISHA', username, '-> FAILED')
+        else:
+            ok_sources.add(src_name)
+            ev += res
+            print('TG-AFISHA', username, '->', len(res))
     for username, city in TG_NEWS_CHANNELS:
-        tasks.append((f'TG-NEWS:{username}', lambda u=username, c=city: src_tg_channel(u, c, True), 'TG:' + username, 'P1'))
+        src_name = 'TG:' + username
+        res = src_tg_channel(username, city, strict=True)
+        if res is None:
+            failed_sources.add(src_name)
+            print('TG-NEWS', username, '-> FAILED')
+        else:
+            ok_sources.add(src_name)
+            ev += res
+            print('TG-NEWS', username, '->', len(res))
     for slug, city in VK_CHANNELS:
-        tasks.append((f'VK:{slug}', lambda s=slug, c=city: src_vk_channel(s, c), 'VK:' + slug, 'P1'))
-
-    active, skipped_tier, skipped_q = [], 0, 0
-    for label, fn, src_name, tier in tasks:
-        if not tier_enabled(tier):
-            skipped_tier += 1
-            continue
-        if src_name in quarantined and not probe:
-            skipped_q += 1
-            continue
-        active.append((label, fn, src_name))
-
-    log(f'TASKS: {len(active)} active | tier skip {skipped_tier} | quarantine skip {skipped_q} | workers={MAX_WORKERS}')
-
-    lock = threading.Lock()
-    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
-        futures = {pool.submit(fn): (label, src_name) for label, fn, src_name in active}
-        for fut in as_completed(futures):
-            label, src_name = futures[fut]
-            try:
-                res = fut.result()
-            except Exception as e:
-                res = None
-                log(label, 'EXC', str(e)[:90])
-            with lock:
-                if res is None:
-                    failed_sources.add(src_name)
-                    log(label, '-> FAILED (keeping previous)')
-                else:
-                    ok_sources.add(src_name)
-                    ev += res
-                    log(label, '->', len(res))
-
-    final = [f for f in (_finalize(e) for e in ev) if f]
-    by_city, by_cat = {}, {}
-    for e in final:
+        src_name = 'VK:' + slug
+        res = src_vk_channel(slug, city)
+        if res is None:
+            failed_sources.add(src_name)
+            print('VK', slug, '-> FAILED')
+        else:
+            ok_sources.add(src_name)
+            ev += res
+            print('VK', slug, '->', len(res))
+    by_city = {}
+    by_cat = {}
+    for e in ev:
         by_city[e['city']] = by_city.get(e['city'], 0) + 1
         by_cat[e.get('cat', 'other')] = by_cat.get(e.get('cat', 'other'), 0) + 1
-    log('BY_CITY:', by_city)
-    log('BY_CAT:', by_cat)
-    return final, ok_sources, failed_sources
+    print('BY_CITY:', by_city)
+    print('BY_CAT:', by_cat)
+    print('FAILED:', len(failed_sources))
+    return ev, ok_sources, failed_sources
 
 
-def update_health(health, ok_sources, failed_sources):
-    now = datetime.now(timezone.utc).isoformat()
-    newly_q, restored = [], []
-    for s in ok_sources:
-        h = health.setdefault(s, {})
-        if h.get('q'):
-            restored.append(s)
-        h.update({'fails': 0, 'q': False, 'last_ok': now})
-        h['ok'] = int(h.get('ok', 0)) + 1
-    for s in failed_sources:
-        h = health.setdefault(s, {})
-        h['fails'] = int(h.get('fails', 0)) + 1
-        h['last_fail'] = now
-        if h['fails'] >= QUARANTINE_AFTER and not h.get('q'):
-            h['q'] = True
-            newly_q.append(s)
-    return health, newly_q, restored
+def fetch_kv_json(acc, ns, tok, key):
+    url = f'https://api.cloudflare.com/client/v4/accounts/{acc}/storage/kv/namespaces/{ns}/values/{key}'
+    try:
+        r = SESSION.get(url, headers={'Authorization': f'Bearer {tok}'}, timeout=30)
+        if r.status_code == 404:
+            return []
+        if r.status_code != 200:
+            print(f'GET KV {key} HTTP {r.status_code}')
+            return None
+        data = r.json()
+        return data if isinstance(data, list) else []
+    except Exception as e:
+        print(f'GET KV {key} error:', str(e)[:120])
+        return None
 
 
 def _norm_key(e):
     title = re.sub(r'[^\wа-яёa-z0-9]+', ' ', (e.get('title') or '').lower()).strip()[:60]
-    key = (e.get('city') or '', e.get('s') or '', e.get('t_start') or '', title)
-    if DEDUP_BY_PLACE:
-        key += (re.sub(r'[^\wа-яёa-z0-9]+', ' ', (e.get('place') or '').lower()).strip()[:30],)
-    return key
-
-
-def _src_rank(src):
-    s = (src or '').lower()
-    if s == 'вручную':
-        return 100
-    if s.startswith('tg:') or s.startswith('vk:'):
-        return 1
-    if any(k in s for k in ('kassir', 'ticketland', 'okkassa', 'kassy', 'quicktickets', 'bileter',
-                            'ticketburg', 'gorbilet', 'bilet.mos.ru', 'mts-live', 'bilettlt', 'afishagoroda')):
-        return 3
-    if any(k in s for k in ('gorodzovet', 'afisha.ru', 'all-events', 'ict2go', 'timepad', 'afisha7',
-                            'vkevent', 'expomap', 'expocalendar', 'interforums', 'conferos', 'rupor', 'arttube')):
-        return 2
-    return 4
-
-
-def _card_score(e):
-    return (1000 * (e.get('src') == 'вручную') + 10 * _src_rank(e.get('src'))
-            + bool(e.get('price')) + bool(e.get('place')) + bool(e.get('t_start')))
+    place = re.sub(r'[^\wа-яёa-z0-9]+', ' ', (e.get('place') or '').lower()).strip()[:30]
+    return (e.get('city') or '', e.get('s') or '', e.get('t_start') or '', title, place)
 
 
 def merge_events(existing, scraped, blacklist, failed_sources):
-    limit = (date.today() - timedelta(days=1)).isoformat()
+    today_str = (date.today() - timedelta(days=1)).isoformat()
     blocked = {re.sub(r'\s+', ' ', str(x).lower()).strip()[:60] for x in blacklist if x}
     kept = []
     for e in existing:
-        if (e.get('e') or e.get('s') or '') < limit:
-            continue
         if e.get('src') == 'вручную':
             kept.append(e)
-            continue
-        base = (e.get('src') or '').split(':')[0]
-        if e.get('src') in failed_sources or base in failed_sources:
+        elif e.get('src') in failed_sources and (e.get('e') or e.get('s') or '') >= today_str:
             kept.append(e)
     by_key = {}
     for e in kept + scraped:
@@ -1115,114 +1000,75 @@ def merge_events(existing, scraped, blacklist, failed_sources):
             continue
         k = _norm_key(e)
         prev = by_key.get(k)
-        if not prev or _card_score(e) > _card_score(prev):
+        if not prev:
             by_key[k] = e
+        else:
+            prev_score = (10 if prev.get('src') == 'вручную' else 0) + bool(prev.get('price')) + bool(prev.get('place')) + bool(prev.get('t_start'))
+            new_score = (10 if e.get('src') == 'вручную' else 0) + bool(e.get('price')) + bool(e.get('place')) + bool(e.get('t_start'))
+            if new_score > prev_score:
+                by_key[k] = e
     result = list(by_key.values())
     result.sort(key=lambda x: (x.get('s') or '', x.get('t_start') or '99:99', x.get('title') or ''))
     return result
 
 
-def guard_reasons(existing_count, final_count, ok_count, fail_count):
-    reasons = []
-    total = ok_count + fail_count
-    if total and fail_count / total > GUARD_MAX_FAIL:
-        reasons.append(f'не ответило {fail_count} из {total} источников ({round(fail_count / total * 100)}%)')
-    if existing_count >= 20 and final_count < existing_count * GUARD_MIN_RATIO:
-        reasons.append(f'событий стало {final_count} против {existing_count}')
-    if final_count < 10:
-        reasons.append(f'собрано всего {final_count} событий')
-    return reasons
-
-
-def push(events, ok_sources, failed_sources, health, newly_q, restored, elapsed):
-    if not all(KV.values()):
-        log('ERROR: missing CF secrets')
+def push(events, failed_sources):
+    acc = os.environ.get('CF_ACCOUNT_ID', '').strip()
+    ns = os.environ.get('CF_NAMESPACE_ID', '').strip()
+    tok = os.environ.get('CF_KV_TOKEN', '').strip()
+    if not acc or not ns or not tok:
+        print('ERROR: missing secrets')
         return
-    ok_read, existing = kv_read('events')
-    if not ok_read:
-        log('ABORT PUSH: не удалось прочитать events из KV')
-        alert('Каталог не изменён: не смог прочитать данные из KV.', 'kv_read')
+    if not events:
+        print('SKIP PUSH: scraped events is empty')
         return
-    existing = existing if isinstance(existing, list) else []
-    ok_bl, blacklist = kv_read('blacklist')
-    blacklist = blacklist if isinstance(blacklist, list) else []
-
+    existing = fetch_kv_json(acc, ns, tok, 'events')
+    if existing is None:
+        print('ABORT PUSH: failed to read existing events from KV')
+        return
+    blacklist = fetch_kv_json(acc, ns, tok, 'blacklist')
+    if blacklist is None:
+        blacklist = []
     final_events = merge_events(existing, events, blacklist, failed_sources)
-    reasons = guard_reasons(len(existing), len(final_events), len(ok_sources), len(failed_sources))
+    url = f'https://api.cloudflare.com/client/v4/accounts/{acc}/storage/kv/namespaces/{ns}/values/events'
+    r = SESSION.put(
+        url,
+        headers={'Authorization': f'Bearer {tok}', 'Content-Type': 'application/json'},
+        data=json.dumps(final_events, ensure_ascii=False).encode('utf-8'),
+        timeout=30,
+    )
+    print('push', r.status_code, 'total=', len(final_events), 'kept_failed=', len(failed_sources), r.text[:250])
+    meta_url = f'https://api.cloudflare.com/client/v4/accounts/{acc}/storage/kv/namespaces/{ns}/values/collector_meta'
+    meta_payload = {
+        'failed_count': len(failed_sources),
+        'total_events': len(final_events),
+        'updated_at': datetime.now(timezone.utc).isoformat(),
+    }
+    try:
+        rm = SESSION.put(
+            meta_url,
+            headers={'Authorization': f'Bearer {tok}', 'Content-Type': 'application/json'},
+            data=json.dumps(meta_payload, ensure_ascii=False).encode('utf-8'),
+            timeout=15,
+        )
+        print('push collector_meta', rm.status_code)
+    except Exception as e:
+        print('push collector_meta error:', str(e)[:120])
 
-    ok_prev, prev_meta = kv_read('collector_meta')
-    prev_meta = prev_meta if isinstance(prev_meta, dict) else {}
-
-    if reasons and not FORCE_PUSH:
-        meta = dict(prev_meta)
-        meta.update({
-            'guard_blocked': True, 'guard_reasons': reasons,
-            'ok_count': len(ok_sources), 'failed_count': len(failed_sources),
-            'failed_sources': sorted(failed_sources)[:200],
-            'quarantined': sorted(s for s, h in health.items() if h.get('q'))[:200],
-            'attempted_at': datetime.now(timezone.utc).isoformat(),
-            'candidate_events': len(final_events), 'total_events': len(existing),
-            'elapsed_sec': round(elapsed, 1),
-        })
-        kv_write('collector_meta', meta)
-        kv_write('source_health', health)
-        log('GUARD BLOCKED:', reasons)
-        alert('<b>Обновление остановлено</b>\nКаталог не перезаписан.\n\n' + '\n'.join('• ' + r for r in reasons) +
-              '\n\nКандидатов: ' + str(len(final_events)) + ', в каталоге: ' + str(len(existing)) +
-              '\nЕсли это ожидаемо — запусти с FORCE_PUSH=1.', 'guard', hours=1)
-        return
-
-    if existing:
-        if not kv_write('events_backup', existing):
-            log('ABORT PUSH: не удалось записать копию')
-            alert('Не смог записать копию каталога — запись отменена.', 'backup_fail', hours=1)
-            return
-    if not kv_write('events', final_events):
-        log('ABORT PUSH: запись events не удалась')
-        alert('Не смог записать каталог. Прежние данные на месте.', 'write_fail', hours=1)
-        return
-    kv_write('source_health', health)
-
-    by_city, by_cat = {}, {}
-    for e in final_events:
-        by_city[e.get('city', 'unk')] = by_city.get(e.get('city', 'unk'), 0) + 1
-        by_cat[e.get('cat', 'other')] = by_cat.get(e.get('cat', 'other'), 0) + 1
-    now_iso = datetime.now(timezone.utc).isoformat()
-    kv_write('collector_meta', {
-        'ok_count': len(ok_sources), 'failed_count': len(failed_sources),
-        'failed_sources': sorted(failed_sources)[:200],
-        'quarantined': sorted(s for s, h in health.items() if h.get('q'))[:200],
-        'total_events': len(final_events), 'by_city': by_city, 'by_cat': by_cat,
-        'elapsed_sec': round(elapsed, 1), 'updated_at': now_iso,
-        'backup_count': len(existing), 'backup_at': now_iso,
-        'guard_blocked': False, 'guard_reasons': [],
-    })
-    log('push OK total=', len(final_events), 'backup=', len(existing), 'failed=', len(failed_sources))
-
-    if prev_meta.get('guard_blocked'):
-        alert('<b>Каталог обновлён</b>\nЗаписано ' + str(len(final_events)) + ' событий.', 'recovered', hours=1)
-    if newly_q:
-        alert('<b>Источники отключены</b> (не отвечали ' + str(QUARANTINE_AFTER) + ' прогонов):\n' +
-              '\n'.join('• ' + s for s in newly_q[:20]) + '\n\nСписок: /health', 'quarantine')
-    if restored:
-        log('RESTORED:', restored)
-    total = len(ok_sources) + len(failed_sources)
-    if total and len(failed_sources) / total > 0.25:
-        alert('<b>Четверть источников молчит</b>\n' + str(len(failed_sources)) + ' из ' + str(total) +
-              '. Каталог обновлён. Подробности: /status', 'partial')
+    # Алерт админу, если много источников упало
+    total = len(failed_sources) + len([s for s in events if s.get('src')])
+    if failed_sources and len(failed_sources) > 5:
+        alert(
+            f'<b>Часть источников не отвечает</b>\n{len(failed_sources)} из примерно {total}.\n'
+            f'Каталог обновлён, выдача может быть неполной.\n\n'
+            f'Упавшие: {", ".join(sorted(failed_sources)[:10])}',
+            'partial_fail',
+            hours=6,
+        )
 
 
 if __name__ == '__main__':
-    started = time.time()
-    ok_h, health = kv_read('source_health')
-    health = health if isinstance(health, dict) else {}
-    ev, ok_src, fail_src = collect(health)
-    health, newly_q, restored = update_health(health, ok_src, fail_src)
-    elapsed = time.time() - started
-    log('collected', len(ev), 'ok=', len(ok_src), 'failed=', len(fail_src),
-        'quarantined=', sum(1 for h in health.values() if h.get('q')), 'elapsed=', round(elapsed, 1), 's')
-    if DRY_RUN:
-        log('DRY_RUN: ничего не записано. Причины для остановки:',
-            guard_reasons(0, len(ev), len(ok_src), len(fail_src)))
-    else:
-        push(ev, ok_src, fail_src, health, newly_q, restored, elapsed)
+    ev, ok_src, fail_src = collect()
+    print('collected', len(ev), 'ok_sources=', len(ok_src), 'failed_sources=', len(fail_src))
+    if os.environ.get('DRY_RUN') != '1':
+        push(ev, fail_src)
