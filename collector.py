@@ -625,7 +625,7 @@ def _extract_place(text):
 
 def _extract_price(text):
     tl = (text or '').lower()
-    m = re.search(r'(?:от\s*)?(\d[\d\s]{1,6})\s*(?:руб.?|р.)', tl)
+    m = re.search(r'(?:от\s*)?(\d[\d\s]{1,6})\s*(?:руб\.?|р\.?|₽)', tl)
     has_free = ('бесплатно' in tl or 'вход свободный' in tl or 'свободный вход' in tl)
     has_reg = ('регистрац' in tl)
     if m:
@@ -654,12 +654,14 @@ def clean_event_title(raw_title, place='', src=''):
     if not t:
         return ''
     t = re.sub(r'^[\s+•·|–—\-#\d.)]+', '', t).strip()
-    t = re.sub(r'(?i)(?:от\s*)?\d[\d\s]{0,5}\s*(?:руб.?|р.)', ' ', t)
+    t = re.sub(r'(?i)(?:от\s*)?\d[\d\s]{0,6}\s*(?:руб\.?|р\.?|₽)', ' ', t)
+    t = re.sub(rf'(?i)(?:^|\s)(?:\d[\d\s]{{0,5}}\s+)?до\s+(?:\d{{1,2}}\s+)?{MONTHS_RE}(?:\s+\d{{4}})?', ' ', t)
     t = re.sub(
         rf'(?i)^\d[\d\s]{{1,6}}\s+(?:(?:до|от|с)\s+)?\d{{1,2}}\s+{MONTHS_RE}'
         rf'(?:\s+\d{{4}})?(?:\s+(?:и|[–—-])\s+\d{{1,2}}\s+{MONTHS_RE}(?:\s+\d{{4}})?)?', ' ', t)
     t = re.sub(r'(?i)верн[её]м\s+\d+\s*%', ' ', t)
     t = re.sub(r'(?i)\s+со\s+скидкой\s+\d+\s*%', ' ', t)
+    t = re.sub(r'(?i)\(\s*(?:пн|вт|ср|чт|пт|сб|вс)\.?\s*\)', ' ', t)
     t = re.sub(r'(?i)\s+(?:пн|вт|ср|чт|пт|сб|вс)\b', ' ', t)
     t = re.sub(r'(?i)\s+в\s+\d{1,2}:\d{2}\b', ' ', t)
     t = re.sub(r'\b\d{1,2}\b', ' ', t)
@@ -667,8 +669,8 @@ def clean_event_title(raw_title, place='', src=''):
     t = re.sub(r'(?i)^(?:москва|санкт-петербург|оренбург|самара)\s+(?=[А-ЯЁA-Z«])', '', t)
     t = re.sub(r'(?i)^(?:спектакли|выставки|мюзиклы|концерты|кино|шоу|детям|стендап|экскурсии|фестивали)\s[·•|—-]\s*', '', t)
     t = re.sub(rf'(?i)\b\d{{1,2}}\s+{MONTHS_RE}(?:\s+\d{{4}})?\s*[–—-]\s*\d{{1,2}}\s+{MONTHS_RE}(?:\s+\d{{4}})?', ' ', t)
-    t = re.sub(r'\s+(?:декабря|января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября)\s*$', '', t)
-    t = re.sub(r'(?i)(?:^|[\s,;:])(?:от\s*)?\d[\d\s]{0,6}(?:\s*(?:руб\.?|р\.?))?$', ' ', t)
+    t = re.sub(rf'(?i)\s+{MONTHS_RE}\s*$', '', t)
+    t = re.sub(r'(?i)(?:^|[\s,;:])(?:от\s*)?\d[\d\s]{0,6}(?:\s*(?:руб\.?|р\.?|₽))?$', ' ', t)
     t = re.sub(r'[,:]\s*(?=[,;:]|$)', ' ', t)
     if src == 'gorbilet':
         quotes = re.findall(r'«([^»]{4,90})»', t)
@@ -681,8 +683,7 @@ def clean_event_title(raw_title, place='', src=''):
     if place and t.endswith(place):
         t = t[:-len(place)].strip(' ·—-')
     t = re.sub(r'\s*\([^)]*$', '', t)
-    # Важно: \- в конце класса, чтобы тире не читалось как диапазон символов
-    t = re.sub(r'^[\s·•|—,:;\-]+|[\s·•|—,:;\-]+$', '', t)
+    t = re.sub(r'^[\s·•|—,:;\-₽]+|[\s·•|—,:;\-₽]+$', '', t)
     return _dedupe_adjacent_phrase(norm(t))[:140]
 
 
@@ -696,7 +697,7 @@ def _bad_title(t):
         return True
     if t.startswith('#') or t.startswith('@') or t.startswith('http'):
         return True
-    if re.fullmatch(rf'(?i)(?:\d{{1,2}}\.\s*)?{MONTHS_RE}[\s,.:;—-]*от\s*\d[\d\s]*', tl):
+    if re.fullmatch(rf'(?i)(?:\d{{1,2}}\.\s*)?{MONTHS_RE}[\s,.:;—-]*(?:от\s*\d[\d\s]*)?', tl):
         return True
     if re.match(rf'(?i)^(?:\d{{1,2}}\.\s*)?{MONTHS_RE}\s*[,:]', tl):
         return True
