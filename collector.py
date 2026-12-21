@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-collector-v2.py — сбор событий: Москва, СПб, Самара, Оренбург (+области) и Онлайн.
+collector.py — сбор событий: Москва, СПб, Самара, Оренбург (+области) и Онлайн.
 """
 
 import html
@@ -260,29 +260,47 @@ SOURCE_AREA = {
     'kuvandyk365': 'Кувандык', 'ural56': 'Орск',
 }
 ONLINE_SOURCES = {'skillbox', 'otus', 'ontico-online'}
-ONLINE_HINTS = ['онлайн', 'online', 'вебинар', 'трансляц', 'стрим', 'zoom', 'зум',
-                'подключени по ссылке', 'участие онлайн', 'в прямом эфире', 'эфире']
+ONLINE_HINTS = [
+    'онлайн', 'online', 'вебинар', 'трансляц', 'стрим', 'zoom', 'зум',
+    'подключени по ссылке', 'участие онлайн', 'в прямом эфире', 'эфире',
+]
 
 CAT_RULES = [
-    ('kids', ['детск', 'детям', 'ёлка', 'елка', 'малыш', 'kids', 'семейн', 'театр кукол', 'анимац',
-              'новогоднее представление', 'дед мороз', 'снегурочк', 'снеговик', 'океанариум',
-              'аквариум', 'зоопарк', 'планетари', 'цирк', 'клоун', 'праздник для детей']),
-    ('business', ['форум', 'конференц', 'нетворкинг', 'бизнес', 'митап', 'питч', 'стартап',
-                  'предпринимат', 'делов', 'акселерат', 'бизнес-завтрак']),
-    ('edu', ['лекци', 'вебинар', 'семинар', 'тренинг', 'мастер-класс', 'воркшоп', 'интенсив',
-             'открытый урок', 'курс', 'интеллектуальн', 'квиз', 'викторин', 'эрудит']),
-    ('music', ['концерт', 'оркестр', 'филармон', 'джаз', 'симфон', 'хор', 'акустик', 'квартирник',
-               'диджей', 'dj ', 'рок-', 'опера', 'балет', 'мюзикл']),
-    ('theatre', ['спектакл', 'театр', 'балет', 'опера', 'мюзикл', 'премьера', 'камерная сцена',
-                 'постановк', 'драматург']),
+    ('kids', [
+        'детск', 'детям', 'ёлка', 'елка', 'малыш', 'kids', 'семейн', 'театр кукол', 'анимац',
+        'новогоднее представление', 'дед мороз', 'снегурочк', 'снеговик', 'океанариум',
+        'аквариум', 'зоопарк', 'планетари', 'цирк', 'клоун', 'праздник для детей',
+    ]),
+    ('business', [
+        'форум', 'конференц', 'нетворкинг', 'бизнес', 'митап', 'питч', 'стартап',
+        'предпринимат', 'делов', 'акселерат', 'бизнес-завтрак',
+    ]),
+    ('edu', [
+        'лекци', 'вебинар', 'семинар', 'тренинг', 'мастер-класс', 'воркшоп', 'интенсив',
+        'открытый урок', 'курс', 'интеллектуальн', 'квиз', 'викторин', 'эрудит',
+    ]),
+    ('music', [
+        'концерт', 'оркестр', 'филармон', 'джаз', 'симфон', 'хор', 'акустик', 'квартирник',
+        'диджей', 'dj ', 'рок-', 'опера', 'балет', 'мюзикл',
+    ]),
+    ('theatre', [
+        'спектакл', 'театр', 'балет', 'опера', 'мюзикл', 'премьера', 'камерная сцена',
+        'постановк', 'драматург',
+    ]),
     ('art', ['выставк', 'музей', 'экспозиц', 'галере', 'инсталляц', 'вернисаж', 'арт-', 'картин']),
-    ('fest', ['фестивал', 'ярмарк', 'маркет', 'праздник', 'день города', 'фест', 'новый год',
-              'новогодн', 'рождеств', 'зимн', 'снег', 'подарк', 'гирлянд', 'каток',
-              'звездопад', 'салют', 'фейерверк', 'городок', 'резиденци']),
-    ('sport', ['матч', 'турнир', 'забег', 'гонк', 'хоккей', 'футбол', 'каток', 'йога', 'тренировк',
-               'спидвей', 'лыж', 'сноуборд', 'соревнован', 'фигурн', 'коньк']),
-    ('party', ['вечеринк', 'дискотек', 'квиз', 'стендап', 'шоу', 'караоке', 'вечер ', 'клуб',
-               'stand-up', 'импровиз']),
+    ('fest', [
+        'фестивал', 'ярмарк', 'маркет', 'праздник', 'день города', 'фест', 'новый год',
+        'новогодн', 'рождеств', 'зимн', 'снег', 'подарк', 'гирлянд', 'каток',
+        'звездопад', 'салют', 'фейерверк', 'городок', 'резиденци',
+    ]),
+    ('sport', [
+        'матч', 'турнир', 'забег', 'гонк', 'хоккей', 'футбол', 'каток', 'йога', 'тренировк',
+        'спидвей', 'лыж', 'сноуборд', 'соревнован', 'фигурн', 'коньк',
+    ]),
+    ('party', [
+        'вечеринк', 'дискотек', 'квиз', 'стендап', 'шоу', 'караоке', 'вечер ', 'клуб',
+        'stand-up', 'импровиз',
+    ]),
     ('tour', ['экскурс', 'прогулк', 'гид ', 'тур по', 'путешеств', 'маршрут']),
     ('cinema', ['кинопоказ', 'кино', 'фильм', 'мультфильм', 'кинофест']),
 ]
@@ -332,8 +350,10 @@ MONTHS_RE = (
     r'(?:январ\w*|феврал\w*|март\w*|апрел\w*|ма[йя]\w*|июн\w*|'
     r'июл\w*|август\w*|сентябр\w*|октябр\w*|ноябр\w*|декабр\w*)'
 )
-MON = {'янв': 1, 'фев': 2, 'мар': 3, 'апр': 4, 'мая': 5, 'май': 5,
-       'июн': 6, 'июл': 7, 'авг': 8, 'сен': 9, 'окт': 10, 'ноя': 11, 'дек': 12}
+MON = {
+    'янв': 1, 'фев': 2, 'мар': 3, 'апр': 4, 'мая': 5, 'май': 5,
+    'июн': 6, 'июл': 7, 'авг': 8, 'сен': 9, 'окт': 10, 'ноя': 11, 'дек': 12,
+}
 JUNK_PATH_RE = re.compile(
     r'(?i)/(?:login|auth|signin|signup|privacy|policy|terms|about|contacts|faq|search|cart|basket|promo|bonus|map)'
 )
@@ -379,8 +399,10 @@ def get(url, timeout=None):
 
 
 def _kv_url(key):
-    return (f"https://api.cloudflare.com/client/v4/accounts/{KV['acc']}"
-            f"/storage/kv/namespaces/{KV['ns']}/values/{key}")
+    return (
+        f"https://api.cloudflare.com/client/v4/accounts/{KV['acc']}"
+        f"/storage/kv/namespaces/{KV['ns']}/values/{key}"
+    )
 
 
 def kv_read(key):
@@ -409,9 +431,12 @@ def kv_write(key, obj, ttl=None):
     url = _kv_url(key) + (f'?expiration_ttl={int(ttl)}' if ttl else '')
     for attempt in range(3):
         try:
-            r = SESSION.put(url, headers={'Authorization': f"Bearer {KV['tok']}",
-                                          'Content-Type': 'application/json'},
-                            data=json.dumps(obj, ensure_ascii=False).encode('utf-8'), timeout=30)
+            r = SESSION.put(
+                url,
+                headers={'Authorization': f"Bearer {KV['tok']}", 'Content-Type': 'application/json'},
+                data=json.dumps(obj, ensure_ascii=False).encode('utf-8'),
+                timeout=30,
+            )
             if r.status_code == 200:
                 return True
             log(f'PUT KV {key} HTTP {r.status_code} {r.text[:150]}')
@@ -431,7 +456,7 @@ def alert(text, reason, hours=6):
     admin = os.environ.get('ADMIN_ID', '').strip()
     if not token or not admin:
         return
-    ok, state = kv_read('alert_state')
+    _, state = kv_read('alert_state')
     state = state if isinstance(state, dict) else {}
     now = datetime.now(timezone.utc)
     last = state.get(reason)
@@ -443,9 +468,14 @@ def alert(text, reason, hours=6):
         except Exception:
             pass
     try:
-        requests.post(f'https://api.telegram.org/bot{token}/sendMessage',
-                      json={'chat_id': admin, 'text': text, 'parse_mode': 'HTML',
-                            'disable_web_page_preview': True}, timeout=15)
+        requests.post(
+            f'https://api.telegram.org/bot{token}/sendMessage',
+            json={
+                'chat_id': admin, 'text': text, 'parse_mode': 'HTML',
+                'disable_web_page_preview': True,
+            },
+            timeout=15,
+        )
         state[reason] = now.isoformat()
         kv_write('alert_state', state)
     except Exception as e:
@@ -585,8 +615,10 @@ def _extract_place(text):
         return norm(m.group(0).lstrip('·').strip())[:60]
     for w in lines(text):
         wl = w.lower()
-        if any(k in wl for k in ['адрес:', 'место:', 'ул.', 'пр.', 'пр-т', 'трц ', 'тц ',
-                                 'музей', 'театр', 'клуб ', 'бар ', 'ресторан', 'кафе ']):
+        if any(k in wl for k in [
+            'адрес:', 'место:', 'ул.', 'пр.', 'пр-т', 'трц ', 'тц ',
+            'музей', 'театр', 'клуб ', 'бар ', 'ресторан', 'кафе ',
+        ]):
             return re.sub(r'^[\s]+', '', w)[:60]
     return ''
 
@@ -621,7 +653,7 @@ def clean_event_title(raw_title, place='', src=''):
     t = norm(raw_title)
     if not t:
         return ''
-    t = re.sub(r'^[\s+•·|–—\-#\d\.\)]+', '', t).strip()
+    t = re.sub(r'^[\s+•·|–—\-#\d.)]+', '', t).strip()
     t = re.sub(r'(?i)(?:от\s*)?\d[\d\s]{0,5}\s*(?:руб.?|р.)', ' ', t)
     t = re.sub(
         rf'(?i)^\d[\d\s]{{1,6}}\s+(?:(?:до|от|с)\s+)?\d{{1,2}}\s+{MONTHS_RE}'
@@ -636,7 +668,6 @@ def clean_event_title(raw_title, place='', src=''):
     t = re.sub(r'(?i)^(?:спектакли|выставки|мюзиклы|концерты|кино|шоу|детям|стендап|экскурсии|фестивали)\s[·•|—-]\s*', '', t)
     t = re.sub(rf'(?i)\b\d{{1,2}}\s+{MONTHS_RE}(?:\s+\d{{4}})?\s*[–—-]\s*\d{{1,2}}\s+{MONTHS_RE}(?:\s+\d{{4}})?', ' ', t)
     t = re.sub(r'\s+(?:декабря|января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября)\s*$', '', t)
-    # Дочистка хвостов цен и висячих знаков пунктуации (например, "Декабря, : от 11000")
     t = re.sub(r'(?i)(?:^|[\s,;:])(?:от\s*)?\d[\d\s]{0,6}(?:\s*(?:руб\.?|р\.?))?$', ' ', t)
     t = re.sub(r'[,:]\s*(?=[,;:]|$)', ' ', t)
     if src == 'gorbilet':
@@ -650,7 +681,8 @@ def clean_event_title(raw_title, place='', src=''):
     if place and t.endswith(place):
         t = t[:-len(place)].strip(' ·—-')
     t = re.sub(r'\s*\([^)]*$', '', t)
-    t = re.sub(r'^[\s·•|—-,:;]+|[\s·•|—-,:;]+$', '', t)
+    # Важно: \- в конце класса, чтобы тире не читалось как диапазон символов
+    t = re.sub(r'^[\s·•|—,:;\-]+|[\s·•|—,:;\-]+$', '', t)
     return _dedupe_adjacent_phrase(norm(t))[:140]
 
 
@@ -664,13 +696,14 @@ def _bad_title(t):
         return True
     if t.startswith('#') or t.startswith('@') or t.startswith('http'):
         return True
-    # Обрывки вида "13. Декабря, : от 11000" или "Декабря, : от 1000"
     if re.fullmatch(rf'(?i)(?:\d{{1,2}}\.\s*)?{MONTHS_RE}[\s,.:;—-]*от\s*\d[\d\s]*', tl):
         return True
     if re.match(rf'(?i)^(?:\d{{1,2}}\.\s*)?{MONTHS_RE}\s*[,:]', tl):
         return True
-    date_only = (rf'(?i)^(?:с\s+|до\s+)?\d{{1,2}}\s+{MONTHS_RE}(?:\s+\d{{4}})?'
-                 rf'(?:\s+(?:и|[–—-]|по)\s+\d{{1,2}}\s+{MONTHS_RE}(?:\s+\d{{4}})?)?$')
+    date_only = (
+        rf'(?i)^(?:с\s+|до\s+)?\d{{1,2}}\s+{MONTHS_RE}(?:\s+\d{{4}})?'
+        rf'(?:\s+(?:и|[–—-]|по)\s+\d{{1,2}}\s+{MONTHS_RE}(?:\s+\d{{4}})?)?$'
+    )
     if re.fullmatch(date_only, tl):
         return True
     if re.match(r'^\d{2}\.\d{2}\.\d{2,4}', t):
@@ -1082,18 +1115,24 @@ def _src_rank(src):
         return 100
     if s.startswith('tg:') or s.startswith('vk:'):
         return 1
-    if any(k in s for k in ('kassir', 'ticketland', 'okkassa', 'kassy', 'quicktickets', 'bileter',
-                            'ticketburg', 'gorbilet', 'bilet.mos.ru', 'mts-live', 'bilettlt', 'afishagoroda')):
+    if any(k in s for k in (
+        'kassir', 'ticketland', 'okkassa', 'kassy', 'quicktickets', 'bileter',
+        'ticketburg', 'gorbilet', 'bilet.mos.ru', 'mts-live', 'bilettlt', 'afishagoroda',
+    )):
         return 3
-    if any(k in s for k in ('gorodzovet', 'afisha.ru', 'all-events', 'ict2go', 'timepad', 'afisha7',
-                            'vkevent', 'expomap', 'expocalendar', 'interforums', 'conferos', 'rupor', 'arttube')):
+    if any(k in s for k in (
+        'gorodzovet', 'afisha.ru', 'all-events', 'ict2go', 'timepad', 'afisha7',
+        'vkevent', 'expomap', 'expocalendar', 'interforums', 'conferos', 'rupor', 'arttube',
+    )):
         return 2
     return 4
 
 
 def _card_score(e):
-    return (1000 * (e.get('src') == 'вручную') + 10 * _src_rank(e.get('src'))
-            + bool(e.get('price')) + bool(e.get('place')) + bool(e.get('t_start')))
+    return (
+        1000 * (e.get('src') == 'вручную') + 10 * _src_rank(e.get('src'))
+        + bool(e.get('price')) + bool(e.get('place')) + bool(e.get('t_start'))
+    )
 
 
 def merge_events(existing, scraped, blacklist, failed_sources):
@@ -1147,13 +1186,13 @@ def push(events, ok_sources, failed_sources, health, newly_q, restored, elapsed)
         alert('Каталог не изменён: не смог прочитать данные из KV.', 'kv_read')
         return
     existing = existing if isinstance(existing, list) else []
-    ok_bl, blacklist = kv_read('blacklist')
+    _, blacklist = kv_read('blacklist')
     blacklist = blacklist if isinstance(blacklist, list) else []
 
     final_events = merge_events(existing, events, blacklist, failed_sources)
     reasons = guard_reasons(len(existing), len(final_events), len(ok_sources), len(failed_sources))
 
-    ok_prev, prev_meta = kv_read('collector_meta')
+    _, prev_meta = kv_read('collector_meta')
     prev_meta = prev_meta if isinstance(prev_meta, dict) else {}
 
     if reasons and not FORCE_PUSH:
@@ -1170,9 +1209,14 @@ def push(events, ok_sources, failed_sources, health, newly_q, restored, elapsed)
         kv_write('collector_meta', meta)
         kv_write('source_health', health)
         log('GUARD BLOCKED:', reasons)
-        alert('<b>Обновление остановлено</b>\nКаталог не перезаписан.\n\n' + '\n'.join('• ' + r for r in reasons) +
-              '\n\nКандидатов: ' + str(len(final_events)) + ', в каталоге: ' + str(len(existing)) +
-              '\nЕсли это ожидаемо — запусти с FORCE_PUSH=1.', 'guard', hours=1)
+        alert(
+            '<b>Обновление остановлено</b>\nКаталог не перезаписан.\n\n'
+            + '\n'.join('• ' + r for r in reasons)
+            + '\n\nКандидатов: ' + str(len(final_events)) + ', в каталоге: ' + str(len(existing))
+            + '\nЕсли это ожидаемо — запусти с FORCE_PUSH=1.',
+            'guard',
+            hours=1,
+        )
         return
 
     if existing:
@@ -1205,21 +1249,29 @@ def push(events, ok_sources, failed_sources, health, newly_q, restored, elapsed)
     if prev_meta.get('guard_blocked'):
         alert('<b>Каталог обновлён</b>\nЗаписано ' + str(len(final_events)) + ' событий.', 'recovered', hours=1)
     if newly_q:
-        alert('<b>Источники отключены</b> (не отвечали ' + str(QUARANTINE_AFTER) + ' прогонов):\n' +
-              '\n'.join('• ' + s for s in newly_q[:20]) + '\n\nСписок: /health', 'quarantine')
+        alert(
+            '<b>Источники отключены</b> (не отвечали ' + str(QUARANTINE_AFTER) + ' прогонов):\n'
+            + '\n'.join('• ' + s for s in newly_q[:20]) + '\n\nСписок: /health',
+            'quarantine',
+        )
     if restored:
         log('RESTORED:', restored)
     total = len(ok_sources) + len(failed_sources)
     if total and len(failed_sources) / total > 0.25:
-        alert('<b>Четверть источников молчит</b>\n' + str(len(failed_sources)) + ' из ' + str(total) +
-              '. Каталог обновлён. Подробности: /status', 'partial')
+        alert(
+            '<b>Четверть источников молчит</b>\n' + str(len(failed_sources)) + ' из ' + str(total)
+            + '. Каталог обновлён. Подробности: /status',
+            'partial',
+        )
 
     stats = kv_read('stats')[1]
     if not isinstance(stats, dict):
-        stats = {'daily': {}, 'cities': {}, 'categories': {}, 'actions': {},
-                 'ugc': {'submitted': 0, 'approved': 0, 'rejected': 0},
-                 'total_users': 0, 'total_queries': 0, 'users_seen': {},
-                 'collector_runs': []}
+        stats = {
+            'daily': {}, 'cities': {}, 'categories': {}, 'actions': {},
+            'ugc': {'submitted': 0, 'approved': 0, 'rejected': 0},
+            'total_users': 0, 'total_queries': 0, 'users_seen': {},
+            'collector_runs': [],
+        }
     today = date.today().isoformat()
     stats.setdefault('daily', {}).setdefault(today, {'users': 0, 'new': 0, 'queries': 0, 'hour': {}})
     stats.setdefault('collector_runs', []).append({
@@ -1233,15 +1285,19 @@ def push(events, ok_sources, failed_sources, health, newly_q, restored, elapsed)
 
 if __name__ == '__main__':
     started = time.time()
-    ok_h, health = kv_read('source_health')
+    _, health = kv_read('source_health')
     health = health if isinstance(health, dict) else {}
     ev, ok_src, fail_src = collect(health)
     health, newly_q, restored = update_health(health, ok_src, fail_src)
     elapsed = time.time() - started
-    log('collected', len(ev), 'ok=', len(ok_src), 'failed=', len(fail_src),
-        'quarantined=', sum(1 for h in health.values() if h.get('q')), 'elapsed=', round(elapsed, 1), 's')
+    log(
+        'collected', len(ev), 'ok=', len(ok_src), 'failed=', len(fail_src),
+        'quarantined=', sum(1 for h in health.values() if h.get('q')), 'elapsed=', round(elapsed, 1), 's',
+    )
     if DRY_RUN:
-        log('DRY_RUN: ничего не записано. Причины для остановки:',
-            guard_reasons(0, len(ev), len(ok_src), len(fail_src)))
+        log(
+            'DRY_RUN: ничего не записано. Причины для остановки:',
+            guard_reasons(0, len(ev), len(ok_src), len(fail_src)),
+        )
     else:
         push(ev, ok_src, fail_src, health, newly_q, restored, elapsed)
