@@ -655,16 +655,18 @@ def clean_event_title(raw_title, place='', src=''):
         return ''
     t = re.sub(r'^[\s+•·|–—\-#\d.)]+', '', t).strip()
     t = re.sub(r'(?i)(?:от\s*)?\d[\d\s]{0,6}\s*(?:руб\.?|р\.?|₽)', ' ', t)
+    t = re.sub(r'(?i)\b(?:со\s+)?скидк\w*\s+до\s+\d+\s*%?', ' ', t)
+    t = re.sub(r'(?i)\b\d+\s*%', ' ', t)
     t = re.sub(rf'(?i)(?:^|\s)(?:\d[\d\s]{{0,5}}\s+)?до\s+(?:\d{{1,2}}\s+)?{MONTHS_RE}(?:\s+\d{{4}})?', ' ', t)
     t = re.sub(
         rf'(?i)^\d[\d\s]{{1,6}}\s+(?:(?:до|от|с)\s+)?\d{{1,2}}\s+{MONTHS_RE}'
         rf'(?:\s+\d{{4}})?(?:\s+(?:и|[–—-])\s+\d{{1,2}}\s+{MONTHS_RE}(?:\s+\d{{4}})?)?', ' ', t)
-    t = re.sub(r'(?i)верн[её]м\s+\d+\s*%', ' ', t)
-    t = re.sub(r'(?i)\s+со\s+скидкой\s+\d+\s*%', ' ', t)
+    t = re.sub(r'(?i)верн[её]м\s+\d+\s*%?', ' ', t)
+    t = re.sub(r'(?i)\s+со\s+скидкой\s+\d+\s*%?', ' ', t)
     t = re.sub(r'(?i)\(\s*(?:пн|вт|ср|чт|пт|сб|вс)\.?\s*\)', ' ', t)
     t = re.sub(r'(?i)\s+(?:пн|вт|ср|чт|пт|сб|вс)\b', ' ', t)
     t = re.sub(r'(?i)\s+в\s+\d{1,2}:\d{2}\b', ' ', t)
-    t = re.sub(r'\b\d{1,2}\b', ' ', t)
+    t = re.sub(rf'(?i)\b\d+\s+{MONTHS_RE}\b', ' ', t)
     t = re.sub(r'(?i)\bбилеты\b.*$', ' ', t)
     t = re.sub(r'(?i)^(?:москва|санкт-петербург|оренбург|самара)\s+(?=[А-ЯЁA-Z«])', '', t)
     t = re.sub(r'(?i)^(?:спектакли|выставки|мюзиклы|концерты|кино|шоу|детям|стендап|экскурсии|фестивали)\s[·•|—-]\s*', '', t)
@@ -683,7 +685,8 @@ def clean_event_title(raw_title, place='', src=''):
     if place and t.endswith(place):
         t = t[:-len(place)].strip(' ·—-')
     t = re.sub(r'\s*\([^)]*$', '', t)
-    t = re.sub(r'^[\s·•|—,:;\-₽]+|[\s·•|—,:;\-₽]+$', '', t)
+    t = re.sub(r'\s+со\s+скидкой\s+до\s*$', '', t, flags=re.I)
+    t = re.sub(r'^[\s·•|—,:;\-₽%]+|[\s·•|—,:;\-₽%]+$', '', t)
     return _dedupe_adjacent_phrase(norm(t))[:140]
 
 
